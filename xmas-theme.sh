@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Новогоднее оформление: снежные шапочки на кнопках окон, изморозь и сосульки
-# на панели, колпак на иконке меню. Работает на КОПИИ вашей темы в ~/.themes; в /usr ничего
-# не меняется. Откат: bash xmas-revert.sh
+# Новорічне оформлення: снігові шапочки на кнопках вікон, паморозь і бурульки
+# на панелі, ковпак на іконці меню. Працює на КОПІЇ вашої теми в ~/.themes; у /usr нічого
+# не змінюється. Відкат: bash xmas-revert.sh
 #
 # Запуск:  bash xmas-theme.sh
 
@@ -12,8 +12,8 @@ THEME_DIRS="${XMAS_THEME_DIRS:-$HOME/.themes:$HOME/.local/share/themes:/usr/shar
 ICON_DIRS="${XMAS_ICON_DIRS:-$HOME/.local/share/icons:$HOME/.icons:/usr/share/icons}"
 MENU_CONF_DIR="${XMAS_MENU_CONF_DIR:-$HOME/.config/cinnamon/spices/menu@cinnamon.org}"
 
-command -v python3 >/dev/null || { echo "Нужен python3"; exit 1; }
-command -v gsettings >/dev/null || { echo "Нужен gsettings"; exit 1; }
+command -v python3 >/dev/null || { echo "Потрібен python3"; exit 1; }
+command -v gsettings >/dev/null || { echo "Потрібен gsettings"; exit 1; }
 
 unq() { tr -d "'"; }
 CUR_GTK=$(gsettings get org.cinnamon.desktop.interface gtk-theme | unq)
@@ -22,16 +22,16 @@ CUR_ICONS=$(gsettings get org.cinnamon.desktop.interface icon-theme | unq)
 
 mkdir -p "$STATE" "$ICON_DIR" "$HOME/.themes"
 
-# Исходные темы запоминаем один раз: повторный запуск не затирает резервную запись.
+# Початкові теми запам'ятовуємо один раз: повторний запуск не затирає резервний запис.
 if [ -f "$STATE/backup.env" ]; then
   # shellcheck disable=SC1091
   . "$STATE/backup.env"
-  echo "Оформление уже применялось, пересобираю из исходных тем: $ORIG_GTK / $ORIG_CIN"
+  echo "Оформлення вже застосовувалося, перезбираю з початкових тем: $ORIG_GTK / $ORIG_CIN"
 else
   ORIG_GTK=$CUR_GTK
   ORIG_CIN=$CUR_CIN
   case "$ORIG_GTK$ORIG_CIN" in *-Xmas*)
-    echo "Текущая тема уже оканчивается на -Xmas, а резервной записи нет. Верните обычную тему и повторите."; exit 1 ;;
+    echo "Поточна тема вже закінчується на -Xmas, а резервного запису немає. Поверніть звичайну тему й повторіть."; exit 1 ;;
   esac
   {
     printf 'ORIG_GTK=%q\n' "$ORIG_GTK"
@@ -39,7 +39,7 @@ else
   } > "$STATE/backup.env"
 fi
 
-find_theme() {  # find_theme <имя> <подпапка> → путь к теме
+find_theme() {  # find_theme <ім'я> <підпапка> → шлях до теми
   local IFS=:
   for d in $THEME_DIRS; do
     [ -d "$d/$1/$2" ] && { echo "$d/$1"; return 0; }
@@ -47,16 +47,16 @@ find_theme() {  # find_theme <имя> <подпапка> → путь к тем�
   return 1
 }
 
-SRC_GTK=$(find_theme "$ORIG_GTK" gtk-3.0) || { echo "Не нашёл тему GTK '$ORIG_GTK'"; exit 1; }
-SRC_CIN=$(find_theme "$ORIG_CIN" cinnamon) || { echo "Не нашёл тему Cinnamon '$ORIG_CIN'"; exit 1; }
+SRC_GTK=$(find_theme "$ORIG_GTK" gtk-3.0) || { echo "Не знайшов тему GTK '$ORIG_GTK'"; exit 1; }
+SRC_CIN=$(find_theme "$ORIG_CIN" cinnamon) || { echo "Не знайшов тему Cinnamon '$ORIG_CIN'"; exit 1; }
 NEW_GTK="$ORIG_GTK-Xmas"
 NEW_CIN="$ORIG_CIN-Xmas"
 
-echo "Копирую $SRC_GTK → ~/.themes/$NEW_GTK"
+echo "Копіюю $SRC_GTK → ~/.themes/$NEW_GTK"
 rm -rf "$HOME/.themes/$NEW_GTK"
 cp -r "$SRC_GTK" "$HOME/.themes/$NEW_GTK"
 if [ "$NEW_CIN" != "$NEW_GTK" ]; then
-  echo "Копирую $SRC_CIN → ~/.themes/$NEW_CIN"
+  echo "Копіюю $SRC_CIN → ~/.themes/$NEW_CIN"
   rm -rf "$HOME/.themes/$NEW_CIN"
   cp -r "$SRC_CIN" "$HOME/.themes/$NEW_CIN"
 fi
@@ -65,12 +65,12 @@ export XMAS_GTK_DIR="$HOME/.themes/$NEW_GTK" XMAS_CIN_DIR="$HOME/.themes/$NEW_CI
 export XMAS_NEW_GTK="$NEW_GTK" XMAS_NEW_CIN="$NEW_CIN" XMAS_ORIG_GTK="$ORIG_GTK" XMAS_ORIG_CIN="$ORIG_CIN"
 export XMAS_ICON_DIR="$ICON_DIR" XMAS_ICON_DIRS="$ICON_DIRS" XMAS_CUR_ICONS="$CUR_ICONS"
 export XMAS_MENU_CONF_DIR="$MENU_CONF_DIR" XMAS_STATE="$STATE"
-# Размер панели: ширина экрана и высота из настроек Cinnamon.
+# Розмір панелі: ширина екрана й висота з налаштувань Cinnamon.
 XMAS_PANEL_W=$(xdpyinfo 2>/dev/null | sed -n 's/.*dimensions: *\([0-9]*\)x.*/\1/p' | head -n1)
 XMAS_PANEL_H=$(gsettings get org.cinnamon panels-height 2>/dev/null | sed -n "s/.*:\([0-9]*\)'.*/\1/p" | head -n1)
 export XMAS_PANEL_W="${XMAS_PANEL_W:-1920}" XMAS_PANEL_H="${XMAS_PANEL_H:-40}"
 
-python3 - <<'PY' || { echo "Ошибка при сборке темы, настройки не тронуты."; exit 1; }
+python3 - <<'PY' || { echo "Помилка під час збирання теми, налаштування не змінено."; exit 1; }
 import glob, json, os, re, sys
 
 gtk_dir  = os.environ["XMAS_GTK_DIR"]
@@ -78,27 +78,27 @@ cin_dir  = os.environ["XMAS_CIN_DIR"]
 state    = os.environ["XMAS_STATE"]
 icon_dir = os.environ["XMAS_ICON_DIR"]
 
-SNOW = "#e9eef4"          # приглушённый белый, как снег в оверлее
+SNOW = "#e9eef4"          # приглушений білий, як сніг в оверлеї
 
-# ---------- 1. Кнопки окон (GTK 3: и рамки Muffin, и заголовки приложений) ----------
-# Картинки 18×18 — того же размера, что кружок кнопки в теме.
+# ---------- 1. Кнопки вікон (GTK 3: і рамки Muffin, і заголовки застосунків) ----------
+# Картинки 18×18 — того самого розміру, що кружечок кнопки в темі.
 CAPS = {
-    # шапочка по верхней дуге кружка «закрыть»
+    # шапочка по верхній дузі кружечка «закрити»
     "close": '<path d="M2.67 2.6 A9 9 0 0 1 15.33 2.6 Q14.5 3.9 13.3 3.1 Q12.2 2.4 11.1 3.2 '
              'Q10 4.1 8.9 3.2 Q7.8 2.4 6.7 3.2 Q5.6 4 4.5 3.1 Q3.5 2.5 2.67 2.6 Z"/>',
-    # снег на верхней стороне квадратика «развернуть»
+    # сніг на верхньому боці квадратика «розгорнути»
     "maximize": '<path d="M4.5 5 Q4.4 3.7 6 3.8 Q7 3 8.4 3.6 Q9.6 2.9 11 3.6 Q12.5 3.3 13.2 4 Q13.7 4.4 13.5 5 Z"/>',
-    # маленький сугроб на чёрточке «свернуть»
+    # маленький замет на рисочці «згорнути»
     "minimize": '<path d="M5.6 11 Q5.8 9.9 7 10 Q8 9.2 9.3 9.8 Q10.6 9.4 11.6 10.1 Q12.5 10.3 12.4 11 Z"/>',
 }
 
 def gtk3_block(css):
-    """Правила, добавляющие шапочку поверх родного фона кнопки в каждом состоянии."""
+    """Правила, що додають шапочку поверх рідного фону кнопки в кожному стані."""
     def bg(sel):
         m = re.search(re.escape(sel) + r"\s*\{[^}]*?background-image:\s*([^;]+);", css)
         return m.group(1).strip() if m else None
 
-    out = ["", "/* === Xmas: снежные шапочки на кнопках окон === */"]
+    out = ["", "/* === Xmas: снігові шапочки на кнопках вікон === */"]
     def rule(kind, state, under):
         sel = "headerbar button.titlebutton.%s%s,\n.titlebar button.titlebutton.%s%s" % (kind, state, kind, state)
         img = 'url("assets/xmas-cap-%s.svg")' % kind
@@ -129,7 +129,7 @@ for name in ("gtk.css", "gtk-dark.css"):
     css = open(p, encoding="utf-8").read()
     block = gtk3_block(css)
     if block is None:
-        print("  ! в %s не нашёл правил кнопок окон, пропускаю" % name)
+        print("  ! у %s не знайшов правил кнопок вікон, пропускаю" % name)
         continue
     open(p, "a", encoding="utf-8").write(block)
     done_buttons = True
@@ -139,7 +139,7 @@ if done_buttons:
         svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">'
                '<g fill="%s" fill-opacity="0.92">%s</g></svg>\n' % (SNOW, path))
         open(os.path.join(g3, "assets", "xmas-cap-%s.svg" % kind), "w").write(svg)
-    print("  кнопки окон: шапочки добавлены")
+    print("  кнопки вікон: шапочки додано")
 
 # ---------- 2. index.theme ----------
 for d, new, orig in ((gtk_dir, os.environ["XMAS_NEW_GTK"], os.environ["XMAS_ORIG_GTK"]),
@@ -151,15 +151,15 @@ for d, new, orig in ((gtk_dir, os.environ["XMAS_NEW_GTK"], os.environ["XMAS_ORIG
         t = re.sub(r"(?m)^GtkTheme=.*$", "GtkTheme=" + os.environ["XMAS_NEW_GTK"], t)
         open(p, "w", encoding="utf-8").write(t)
 
-# ---------- 3. Панель: изморозь и редкие сосульки по верхней кромке ----------
+# ---------- 3. Панель: паморозь і поодинокі бурульки по верхньому краю ----------
 def icicles_svg(w, h):
-    """Сосульки свисают с верхней кромки панели. Расстановка случайная, но
-    с постоянным зерном: при повторном запуске рисунок тот же."""
+    """Бурульки звисають із верхнього краю панелі. Розташування випадкове, але
+    з постійним зерном: під час повторного запуску малюнок той самий."""
     import random
     rnd = random.Random(2027)
     parts, x = [], rnd.uniform(6, 30)
     while x < w - 6:
-        for _ in range(rnd.choice((1, 1, 2, 3))):          # одиночные и по две-три
+        for _ in range(rnd.choice((1, 1, 2, 3))):          # поодинокі та по дві-три
             wd = rnd.uniform(2.0, 4.2)
             ln = rnd.uniform(3.0, 9.5) if rnd.random() < 0.8 else rnd.uniform(9.5, 13.0)
             ln = min(ln, h * 0.34)
@@ -168,9 +168,9 @@ def icicles_svg(w, h):
                          % (x, x + wd, x + wd * 0.5, ln, op))
             x += wd + rnd.uniform(0.5, 2.5)
         x += rnd.uniform(14, 64)
-    # Изморозь (светлая линия и холодный оттенок, сходящий книзу) нарисована в
-    # той же картинке: Cinnamon не показывает фоновую картинку одновременно со
-    # своим градиентом, поэтому всё оформление панели — один файл.
+    # Паморозь (світла лінія й холодний відтінок, що сходить донизу) намальована в
+    # тій самій картинці: Cinnamon не показує фонову картинку одночасно зі
+    # своїм градієнтом, тому все оформлення панелі — один файл.
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">'
             '<defs><linearGradient id="f" x1="0" y1="0" x2="0" y2="1">'
             '<stop offset="0" stop-color="#7fa3d0" stop-opacity="0.16"/>'
@@ -184,21 +184,21 @@ open(os.path.join(cin_dir, "cinnamon", "xmas-icicles.svg"), "w").write(icicles_s
 
 p = os.path.join(cin_dir, "cinnamon", "cinnamon.css")
 css = open(p, encoding="utf-8").read()
-frost = ["", "/* === Xmas: изморозь и сосульки по верхней кромке панели === */",
+frost = ["", "/* === Xmas: паморозь і бурульки по верхньому краю панелі === */",
          ".panel-top, .panel-bottom {",
          '  background-image: url("xmas-icicles.svg");',
          "  background-position: 0px 0px;",
          "  background-size: %dpx %dpx;" % (pw, ph)]
 frost[-1] += " }"
 open(p, "a", encoding="utf-8").write("\n".join(frost) + "\n")
-print("  панель: изморозь и сосульки добавлены (%d×%d)" % (pw, ph))
+print("  панель: паморозь і бурульки додано (%d×%d)" % (pw, ph))
 
-# ---------- 4. Иконка меню: текущая иконка + маленький колпак ----------
+# ---------- 4. Іконка меню: поточна іконка + маленький ковпак ----------
 def find_icon(name):
     if "/" in name:
         return name if os.path.isfile(name) else None
-    # Смотрим только обычные места для таких иконок в нескольких темах:
-    # обход всех папок с иконками на жёстком диске занимает минуты.
+    # Дивимося лише звичайні місця для таких іконок у кількох темах:
+    # обхід усіх папок з іконками на жорсткому диску триває хвилини.
     roots = os.environ["XMAS_ICON_DIRS"].split(":")
     themes = [os.environ.get("XMAS_CUR_ICONS", ""), "Mint-Y", "hicolor", "Adwaita"]
     places = ["scalable/apps", "apps/symbolic", "symbolic/apps", "scalable/places",
@@ -238,8 +238,8 @@ def make_menu_icon(src, dst):
     if not w or not h:
         w = h = 16.0
     s = w / 16.0
-    # Исходная иконка перекрашивается в цвет значков панели (форма берётся из
-    # её альфа-канала), колпак рисуется поверх.
+    # Початкова іконка перефарбовується в колір значків панелі (форма береться з
+    # її альфа-каналу), ковпак малюється поверх.
     svg = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
            'width="%g" height="%g" viewBox="0 0 %g %g">'
            '<defs><filter id="xmas-mono" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">'
@@ -258,27 +258,27 @@ for cf in conf:
         continue
     keep = os.path.join(state, "menu-" + os.path.basename(cf))
     if os.path.isfile(keep):
-        orig = json.load(open(keep, encoding="utf-8"))          # повторный запуск
+        orig = json.load(open(keep, encoding="utf-8"))          # повторний запуск
     else:
         orig = {"menu-icon": d["menu-icon"].get("value"),
                 "menu-custom": d.get("menu-custom", {}).get("value")}
         json.dump(orig, open(keep, "w", encoding="utf-8"))
     src = find_icon(orig["menu-icon"] or "")
     if not src or not make_menu_icon(src, dst):
-        print("  ! не нашёл файл иконки меню '%s', иконку не трогаю" % orig["menu-icon"])
+        print("  ! не знайшов файл іконки меню '%s', іконку не чіпаю" % orig["menu-icon"])
         continue
     d["menu-icon"]["value"] = dst
     if "menu-custom" in d:
         d["menu-custom"]["value"] = True
     json.dump(d, open(cf, "w", encoding="utf-8"), indent=4, ensure_ascii=False)
-    print("  иконка меню: %s + колпак → %s" % (src, dst))
+    print("  іконка меню: %s + ковпак → %s" % (src, dst))
     menu_done = True
 if not menu_done and not conf:
-    print("  ! не нашёл настройки апплета меню, иконку не трогаю")
+    print("  ! не знайшов налаштування аплету меню, іконку не чіпаю")
 PY
 
-# Если тема с таким именем уже включена, Cinnamon и приложения не заметят, что
-# файлы изменились. Переключаем на исходную и обратно, чтобы они перечитали тему.
+# Якщо тему з такою назвою вже ввімкнено, Cinnamon і застосунки не помітять, що
+# файли змінилися. Перемикаємо на початкову й назад, щоб вони перечитали тему.
 if [ "$CUR_GTK" = "$NEW_GTK" ] || [ "$CUR_CIN" = "$NEW_CIN" ]; then
   gsettings set org.cinnamon.desktop.interface gtk-theme "$ORIG_GTK"
   gsettings set org.cinnamon.theme name "$ORIG_CIN"
@@ -288,6 +288,6 @@ gsettings set org.cinnamon.desktop.interface gtk-theme "$NEW_GTK"
 gsettings set org.cinnamon.theme name "$NEW_CIN"
 
 echo
-echo "Готово. Темы: $NEW_GTK (приложения и рамки окон), $NEW_CIN (панель)."
-echo "Если панель или иконка меню не обновились сами: Alt+F2, введите r, Enter."
-echo "Откат: bash $(dirname "$(readlink -f "$0")")/xmas-revert.sh"
+echo "Готово. Теми: $NEW_GTK (застосунки й рамки вікон), $NEW_CIN (панель)."
+echo "Якщо панель або іконка меню не оновилися самі: Alt+F2, введіть r, Enter."
+echo "Відкат: bash $(dirname "$(readlink -f "$0")")/xmas-revert.sh"

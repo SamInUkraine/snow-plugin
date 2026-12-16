@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Установка «живого снега» для текущего пользователя (root не нужен):
+# Встановлення «живого снігу» для поточного користувача (root не потрібен):
 #   ~/.local/bin/snow, ~/.local/bin/snowctl
-#   ~/.config/snow/snow.conf         (создаётся, если его ещё нет)
-#   ~/.config/autostart/snow.desktop (автозапуск при входе в Cinnamon)
-# Удаление: bash uninstall.sh
+#   ~/.config/snow/snow.conf         (створюється, якщо його ще немає)
+#   ~/.config/autostart/snow.desktop (автозапуск під час входу в Cinnamon)
+# Видалення: bash uninstall.sh
 
 set -e
 cd "$(dirname "$(readlink -f "$0")")"
@@ -20,18 +20,18 @@ install -m 755 snow "$BIN/snow"
 install -m 755 snowctl "$BIN/snowctl"
 
 if [ -f "$CONF/snow.conf" ]; then
-  echo "Конфиг уже есть, не трогаю: $CONF/snow.conf"
+  echo "Конфіг уже є, не чіпаю: $CONF/snow.conf"
 else
   install -m 644 snow.conf.example "$CONF/snow.conf"
-  echo "Создан конфиг: $CONF/snow.conf"
+  echo "Створено конфіг: $CONF/snow.conf"
 fi
 
 cat > "$AUTO/snow.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Snow
-Name[ru]=Живой снег
-Comment[ru]=Снег на рабочем столе, который оседает на окнах
+Name[uk]=Живий сніг
+Comment[uk]=Сніг на робочому столі, який осідає на вікнах
 Exec=$BIN/snowctl start
 OnlyShowIn=X-Cinnamon;
 X-GNOME-Autostart-enabled=true
@@ -41,5 +41,5 @@ echo "Автозапуск: $AUTO/snow.desktop"
 
 "$BIN/snowctl" start
 echo
-echo "Готово. Управление: $BIN/snowctl start|stop|restart|pause|cycle|status"
-case ":$PATH:" in *":$BIN:"*) ;; *) echo "Папка $BIN появится в PATH после следующего входа в систему; до тех пор вызывайте snowctl по полному пути." ;; esac
+echo "Готово. Керування: $BIN/snowctl start|stop|restart|pause|cycle|status"
+case ":$PATH:" in *":$BIN:"*) ;; *) echo "Папка $BIN з'явиться в PATH після наступного входу в систему; до того викликайте snowctl за повним шляхом." ;; esac

@@ -1,54 +1,54 @@
 #!/usr/bin/env bash
-# Управление «живым снегом».
-#   snowctl start     запустить (если ещё не запущен)
-#   snowctl stop      остановить
-#   snowctl restart   перезапустить (чтобы перечитать ~/.config/snow/snow.conf)
-#   snowctl pause     пауза / продолжить        (то же, что клавиша pause_key)
-#   snowctl cycle     постоянно ↔ с перерывами  (то же, что клавиша cycle_key)
-#   snowctl status    запущен ли и в каком состоянии
+# Керування «живим снігом».
+#   snowctl start     запустити (якщо ще не запущено)
+#   snowctl stop      зупинити
+#   snowctl restart   перезапустити (щоб перечитати ~/.config/snow/snow.conf)
+#   snowctl pause     пауза / продовжити        (те саме, що клавіша pause_key)
+#   snowctl cycle     постійно ↔ з перервами    (те саме, що клавіша cycle_key)
+#   snowctl status    чи запущено і в якому стані
 
 DIR=$(dirname "$(readlink -f "$0")")
 BIN="$DIR/snow"
 [ -x "$BIN" ] || BIN="$HOME/.local/bin/snow"
 LOG="${XDG_CACHE_HOME:-$HOME/.cache}/snow.log"
 
-# Завершившийся, но ещё не убранный системой процесс запущенным не считаем.
+# Процес, який уже завершився, але система його ще не прибрала, запущеним не вважаємо.
 running() { pgrep -x -r S,R,D snow >/dev/null 2>&1; }
 
 start() {
-  if running; then echo "snow уже запущен"; return 0; fi
-  [ -x "$BIN" ] || { echo "Не найден исполняемый файл snow. Соберите: bash build.sh"; return 1; }
+  if running; then echo "snow вже запущено"; return 0; fi
+  [ -x "$BIN" ] || { echo "Не знайдено виконуваний файл snow. Зберіть: bash build.sh"; return 1; }
   mkdir -p "$(dirname "$LOG")"
   setsid -f "$BIN" "$@" >/dev/null 2>"$LOG" </dev/null
   sleep 0.5
-  if running; then echo "snow запущен"; else echo "snow не запустился:"; cat "$LOG"; return 1; fi
+  if running; then echo "snow запущено"; else echo "snow не запустився:"; cat "$LOG"; return 1; fi
 }
 
 stop() {
-  if ! running; then echo "snow не запущен"; return 0; fi
+  if ! running; then echo "snow не запущено"; return 0; fi
   pkill -x snow
   for _ in 1 2 3 4 5 6 7 8 9 10; do running || break; sleep 0.1; done
-  echo "snow остановлен"
+  echo "snow зупинено"
 }
 
 case "${1:-}" in
   start)   shift; start "$@" ;;
   stop)    stop ;;
   restart) shift; stop; start "$@" ;;
-  pause)   running && pkill -USR1 -x snow || echo "snow не запущен" ;;
-  cycle)   running && pkill -USR2 -x snow || echo "snow не запущен" ;;
+  pause)   running && pkill -USR1 -x snow || echo "snow не запущено" ;;
+  cycle)   running && pkill -USR2 -x snow || echo "snow не запущено" ;;
   status)
-    if ! running; then echo "snow не запущен"; exit 1; fi
+    if ! running; then echo "snow не запущено"; exit 1; fi
     PID=$(pgrep -x snow | head -n1)
     STATE=$(xwininfo -name snow 2>/dev/null | awk -F': *' '/Map State/ {print $2}')
     case "$STATE" in
-      IsViewable) STATE="снег на экране" ;;
+      IsViewable) STATE="сніг на екрані" ;;
       IsUnMapped) STATE="пауза" ;;
-      *) STATE="состояние неизвестно" ;;
+      *) STATE="стан невідомий" ;;
     esac
     RSS=$(awk '/^VmRSS:/ {printf "%.1f МБ", $2 / 1024}' "/proc/$PID/status")
-    echo "snow запущен (pid $PID): $STATE, память $RSS"
-    [ -s "$LOG" ] && { echo "Сообщения при запуске:"; sed 's/^/  /' "$LOG"; }
+    echo "snow запущено (pid $PID): $STATE, пам'ять $RSS"
+    [ -s "$LOG" ] && { echo "Повідомлення під час запуску:"; sed 's/^/  /' "$LOG"; }
     ;;
   *)
     sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'

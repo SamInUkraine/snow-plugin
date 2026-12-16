@@ -1,24 +1,24 @@
 /*
- * snow — «живой снег» для Cinnamon/X11.
+ * snow — «живий сніг» для Cinnamon/X11.
  *
- * Снег падает поверх рабочего стола, оседает на верхних кромках окон и на
- * панели, осыпается, когда окно сдвигают; из него можно катать снежки и
- * собирать снеговиков. Отдельный процесс, рисует через XRender, спит на
- * событиях.
+ * Сніг падає поверх робочого столу, осідає на верхніх краях вікон і на
+ * панелі, осипається, коли вікно зсувають; з нього можна катати сніжки й
+ * збирати сніговиків. Окремий процес, малює через XRender, спить на
+ * подіях.
  *
- * Сборка:    bash build.sh
- * Настройки: ~/.config/snow/snow.conf (пример — snow.conf.example), ключи
- *            командной строки их переопределяют:
- *   -c файл   другой конфиг
- *   -n N      число снежинок (1..2000)        -f N   кадров в секунду (5..60)
- *   -a N      скорость накопления (1..20)
- *   -k клав   пауза/продолжение (Ctrl+Alt+s)  -K клав  режим «с перерывами» (Ctrl+Alt+c)
- *   -b клав   снежки, держать (Control_R)     "none" отключает клавишу
- *   -C        начать в режиме «с перерывами»  -M     авто-пауза при развёрнутом окне
- *   -w        снег сразу по всему экрану      -d     отладочный вывод
- * Сигналы:   SIGUSR1 — пауза/продолжение, SIGUSR2 — режим «с перерывами».
- * Снежки:    держа клавишу, вести мышью по сугробу; левая кнопка — взять и
- *            перенести; правая — рассыпать.
+ * Збирання:    bash build.sh
+ * Налаштування: ~/.config/snow/snow.conf (приклад — snow.conf.example), ключі
+ *            командного рядка їх перевизначають:
+ *   -c файл   інший конфіг
+ *   -n N      кількість сніжинок (1..2000)    -f N   кадрів за секунду (5..60)
+ *   -a N      швидкість накопичення (1..20)
+ *   -k клав   пауза/продовження (Ctrl+Alt+s)  -K клав  режим «з перервами» (Ctrl+Alt+c)
+ *   -b клав   сніжки, тримати (Control_R)     "none" вимикає клавішу
+ *   -C        почати в режимі «з перервами»   -M     автопауза при розгорнутому вікні
+ *   -w        сніг одразу по всьому екрану    -d     налагоджувальний вивід
+ * Сигнали:   SIGUSR1 — пауза/продовження, SIGUSR2 — режим «з перервами».
+ * Сніжки:    тримаючи клавішу, вести мишею по замету; ліва кнопка — взяти й
+ *            перенести; права — розсипати.
  */
 #define _GNU_SOURCE
 #include <X11/Xlib.h>
@@ -43,96 +43,96 @@
 #include <unistd.h>
 
 #define MAX_FLAKES  2000
-#define SIN_N       256        /* размер таблицы синусов (степень двойки) */
+#define SIN_N       256        /* розмір таблиці синусів (степінь двійки) */
 
-#define COLW        2          /* ширина колонки сугроба, px */
+#define COLW        2          /* ширина колонки замету, px */
 #define MAX_WINS    96
-#define MAX_EDGES   6          /* кромок друг под другом в одной колонке экрана */
-#define MAX_SCOLS   4096       /* экран до 8192 px шириной */
-#define WIN_MAXH    30         /* предел высоты сугроба на окне, px */
-#define GROUND_MAXH 30         /* предел высоты сугроба на панели, px */
-#define REPOSE      2          /* макс. перепад соседних колонок (≈45°) */
-#define MIN_TOP     6          /* окна с кромкой выше этого снег не держат */
+#define MAX_EDGES   6          /* країв один під одним в одній колонці екрана */
+#define MAX_SCOLS   4096       /* екран до 8192 px завширшки */
+#define WIN_MAXH    30         /* межа висоти замету на вікні, px */
+#define GROUND_MAXH 30         /* межа висоти замету на панелі, px */
+#define REPOSE      2          /* макс. перепад сусідніх колонок (≈45°) */
+#define MIN_TOP     6          /* вікна з краєм вище за це сніг не тримають */
 #define RECT_BUF    2048
-#define MAX_CHUNKS  4000       /* комья осыпающегося снега */
-#define CHUNK_H     5          /* высота одного кома, px */
+#define MAX_CHUNKS  4000       /* грудки снігу, що осипається */
+#define CHUNK_H     5          /* висота однієї грудки, px */
 #define GRAVITY     900.0f     /* px/с² */
-#define SHED_GRACE  10         /* тиков: окно пропало с экрана, а причина пришла позже */
+#define SHED_GRACE  10         /* тіків: вікно зникло з екрана, а причина надійшла пізніше */
 #define MAX_BALLS   12
-#define BALL_MAXR   26.0f      /* предел радиуса снежка, px */
+#define BALL_MAXR   26.0f      /* межа радіуса сніжки, px */
 #define BALL_SPANS  (2 * 28 + 1)
 
-/* Три «слоя» снега: дальний, средний, ближний. */
+/* Три «шари» снігу: дальній, середній, ближній. */
 enum { CLS_FAR, CLS_MID, CLS_NEAR, CLS_COUNT };
 
 typedef struct {
-    float x0, y;       /* базовая позиция (без покачивания) */
-    float vy;          /* скорость падения, px/с */
-    float phase;       /* фаза покачивания, в единицах таблицы синусов */
-    float freq;        /* скорость фазы, единиц/с */
-    float amp;         /* амплитуда покачивания, px */
-    int16_t x;         /* текущий x с покачиванием */
-    int16_t px, py;    /* где нарисована сейчас */
-    uint8_t cls;       /* слой */
-    uint8_t dcls;      /* слой, которым нарисована (для стирания) */
+    float x0, y;       /* базова позиція (без погойдування) */
+    float vy;          /* швидкість падіння, px/с */
+    float phase;       /* фаза погойдування, в одиницях таблиці синусів */
+    float freq;        /* швидкість фази, одиниць/с */
+    float amp;         /* амплітуда погойдування, px */
+    int16_t x;         /* поточний x з погойдуванням */
+    int16_t px, py;    /* де намальована зараз */
+    uint8_t cls;       /* шар */
+    uint8_t dcls;      /* шар, яким намальована (для стирання) */
     uint8_t drawn;
-    uint8_t parked;    /* снегопад на перерыве: снежинка ждёт за экраном */
+    uint8_t parked;    /* снігопад на перерві: сніжинка чекає за екраном */
 } Flake;
 
-/* Ком снега, сорвавшийся с окна: падает с ускорением и снова ложится в сугроб. */
+/* Грудка снігу, що зірвалася з вікна: падає з прискоренням і знову лягає в замет. */
 typedef struct {
     float x, y, vx, vy;
-    int16_t px, py;    /* где нарисован */
-    uint8_t mass;      /* высота в px (ширина — одна колонка) */
-    uint8_t delay;     /* тиков до начала падения (чтобы сыпалось, а не падало плитой) */
+    int16_t px, py;    /* де намальована */
+    uint8_t mass;      /* висота в px (ширина — одна колонка) */
+    uint8_t delay;     /* тіків до початку падіння (щоб сипалося, а не падало плитою) */
     uint8_t drawn, dead;
 } Chunk;
 
-/* Снежок: твёрдый круг. Лежит на кромке окна, на панели или на другом снежке. */
+/* Сніжка: тверде коло. Лежить на краю вікна, на панелі або на іншій сніжці. */
 enum { B_FREE, B_REST, B_FALL, B_HELD };
 typedef struct {
-    float   x, y, r;   /* центр и радиус */
-    float   area;      /* площадь (масса) — растёт, пока шарик катят по снегу */
+    float   x, y, r;   /* центр і радіус */
+    float   area;      /* площа (маса) — росте, поки сніжку котять по снігу */
     float   vy;
     uint8_t state;
-    uint8_t hidden;    /* окно-опора на другом рабочем столе: снежок ждёт его там */
-    int8_t  sup_ball;  /* на каком снежке лежит, -1 — на окне или панели */
-    uint8_t sup_win;   /* на каком окне лежит (индекс в pool) */
-    Window  sup_id;    /* id этого окна, чтобы не спутать с новым в том же слоте */
-    int     sy;        /* y кромки, на которой лежит */
-    float   sbx, sby;  /* где был опорный снежок, когда мы на него легли */
+    uint8_t hidden;    /* вікно-опора на іншому робочому столі: сніжка чекає на нього там */
+    int8_t  sup_ball;  /* на якій сніжці лежить, -1 — на вікні або панелі */
+    uint8_t sup_win;   /* на якому вікні лежить (індекс у pool) */
+    Window  sup_id;    /* id id цього вікна, щоб не сплутати з новим у тому самому слоті */
+    int     sy;        /* y y краю, на якому лежить */
+    float   sbx, sby;  /* де була опорна сніжка, коли ми на неї лягли */
 } Ball;
 
 enum { D_GEOM = 1, D_PROPS = 2 };
 enum {
-    F_VIEWABLE = 1,    /* окно на экране (не свёрнуто, на текущем столе) */
+    F_VIEWABLE = 1,    /* вікно на екрані (не згорнуте, на поточному столі) */
     F_HIDDEN   = 2,    /* _NET_WM_STATE_HIDDEN */
-    F_MAX      = 4,    /* развёрнуто по обеим осям */
-    F_FULL     = 8,    /* полноэкранное */
-    F_SKIPTYPE = 16,   /* панель, рабочий стол, меню, тултип и т. п. */
-    F_SURFACE  = 32,   /* держит снег на верхней кромке */
-    F_OCCLUDER = 64,   /* заслоняет сугробы окон под ним */
-    F_WALLS    = 128,  /* снег не осыпается с краёв («земля») */
+    F_MAX      = 4,    /* розгорнуте по обох осях */
+    F_FULL     = 8,    /* повноекранне */
+    F_SKIPTYPE = 16,   /* панель, робочий стіл, меню, підказка тощо. */
+    F_SURFACE  = 32,   /* тримає сніг на верхньому краї */
+    F_OCCLUDER = 64,   /* затуляє замети вікон під ним */
+    F_WALLS    = 128,  /* сніг не осипається з країв («земля») */
 };
 
 typedef struct {
     Window   id;
     int      used;
-    int      x, y, w, h;        /* видимая рамка в координатах оверлея */
-    int      cx, cy, cw, ch;    /* клиентское окно в координатах экрана */
+    int      x, y, w, h;        /* видима рамка в координатах оверлея */
+    int      cx, cy, cw, ch;    /* клієнтське вікно в координатах екрана */
     int      fe[4];             /* _NET_FRAME_EXTENTS: left, right, top, bottom */
-    int      ge[4];             /* _GTK_FRAME_EXTENTS (невидимые тени CSD) */
+    int      ge[4];             /* _GTK_FRAME_EXTENTS (невидимі тіні CSD) */
     unsigned flags, dirty;
     int      maxh;
-    int      inited;            /* геометрия уже читалась */
-    unsigned seed;              /* для неровного верха сугроба */
-    long     lost_tick;         /* когда перестало держать снег */
-    int      rem;               /* остаток сдвига меньше одной колонки, px */
+    int      inited;            /* геометрію вже читали */
+    unsigned seed;              /* для нерівного верху замету */
+    long     lost_tick;         /* коли перестало тримати сніг */
+    int      rem;               /* залишок зсуву менший за одну колонку, px */
     int      ncols, cap;
-    uint8_t *hgt;               /* карта высот */
-    uint8_t *drawn;             /* что сейчас нарисовано */
-    uint8_t *vis;               /* колонка не заслонена окном выше */
-    int      d_lo, d_hi;        /* диапазон изменившихся колонок */
+    uint8_t *hgt;               /* карта висот */
+    uint8_t *drawn;             /* що зараз намальовано */
+    uint8_t *vis;               /* колонку не затуляє вікно вище */
+    int      d_lo, d_hi;        /* діапазон змінених колонок */
 } Win;
 
 typedef struct { int16_t y; uint8_t win; } Edge;
@@ -144,38 +144,38 @@ static struct {
     int      scr;
     Window   root, win;
     Picture  pic;
-    int      x, y, w, h;          /* геометрия оверлея */
+    int      x, y, w, h;          /* геометрія оверлея */
     int      fps;
     int      nflakes;
-    int      accum;               /* множитель накопления */
+    int      accum;               /* множник накопичення */
     int      debug;
     float    dt;
     float    wind_phase;
     uint32_t rng;
     int      layout_dirty, list_dirty;
     long     tick;
-    int      tfd;                 /* таймер кадров */
-    int      blocked;             /* есть развёрнутое/полноэкранное окно */
-    int      auto_pause;          /* -M: пауза при развёрнутых окнах */
-    int      user_paused;         /* пауза по клавише или сигналу */
+    int      tfd;                 /* таймер кадрів */
+    int      blocked;             /* є розгорнуте/повноекранне вікно */
+    int      auto_pause;          /* -M: пауза при розгорнутих вікнах */
+    int      user_paused;         /* пауза за клавішею або сигналом */
     int      paused;
     Hot      pause_hot, cycle_hot;
-    int      timer_on, idle;      /* таймер кадров идёт; сколько кадров подряд нечего рисовать */
-    int      snowing;             /* новые снежинки появляются */
-    int      airborne;            /* снежинок в воздухе */
-    int      cycle;               /* режим «с перерывами» */
-    int      cycle_on, cycle_period;   /* секунд снегопада / длина всего цикла */
-    int      cfd;                 /* таймер цикла */
-    int      locked;              /* экран заблокирован */
+    int      timer_on, idle;      /* таймер кадрів іде; скільки кадрів поспіль нема чого малювати */
+    int      snowing;             /* нові сніжинки з'являються */
+    int      airborne;            /* сніжинок у повітрі */
+    int      cycle;               /* режим «з перервами» */
+    int      cycle_on, cycle_period;   /* секунд снігопаду / довжина всього циклу */
+    int      cfd;                 /* таймер циклу */
+    int      locked;              /* екран заблоковано */
     int      need_full, area_dirty, kick;
-    int      sw, sh;              /* размер экрана */
+    int      sw, sh;              /* розмір екрана */
     Atom     a_workarea;
     int      grab_failed;
-    unsigned ball_keycode;        /* клавиша снежков */
-    int      grab;                /* клавиша снежков зажата */
-    int      ptr_x, ptr_y, btn;   /* мышь над оверлеем (только пока клавиша зажата) */
-    int      click;               /* необработанный щелчок: 1 — взять, 3 — рассыпать */
-    int      held, roll;          /* снежок в руке / который катим, -1 — нет */
+    unsigned ball_keycode;        /* клавіша сніжок */
+    int      grab;                /* клавішу сніжок затиснуто */
+    int      ptr_x, ptr_y, btn;   /* миша над оверлеєм (лише поки клавішу затиснуто) */
+    int      click;               /* необроблене клацання: 1 — взяти, 3 — розсипати */
+    int      held, roll;          /* сніжка в руці / яку котимо, -1 — немає */
     int      balls_moved;
     uint32_t layout_sig;
     Atom a_list, a_state, a_hidden, a_maxv, a_maxh, a_full, a_type,
@@ -201,24 +201,24 @@ static XRenderColor cls_color[CLS_COUNT], drift_color;
 static const XRenderColor transparent = {0, 0, 0, 0};
 
 static Win     pool[MAX_WINS + 1];           /* pool[0] — «земля» */
-static uint8_t order[MAX_WINS];              /* окна снизу вверх */
+static uint8_t order[MAX_WINS];              /* вікна знизу вгору */
 static int     norder;
-static Edge    edges[MAX_SCOLS][MAX_EDGES];  /* кромки по колонкам экрана */
+static Edge    edges[MAX_SCOLS][MAX_EDGES];  /* краї по колонках екрана */
 static uint8_t nedges[MAX_SCOLS];
 
 static volatile sig_atomic_t quit_flag;
 
 static void on_signal(int sig) { (void)sig; quit_flag = 1; }
 
-/* Окна могут исчезать между событием и запросом: ошибки X игнорируем. */
+/* Вікна можуть зникати між подією та запитом: помилки X ігноруємо. */
 static int on_xerror(Display *d, XErrorEvent *e)
 {
     (void)d;
-    if (e->request_code == X_GrabKey) S.grab_failed = 1;   /* клавиша уже занята */
+    if (e->request_code == X_GrabKey) S.grab_failed = 1;   /* клавішу вже зайнято */
     return 0;
 }
 
-/* ---------- мелкие утилиты ---------- */
+/* ---------- дрібні утиліти ---------- */
 
 static inline uint32_t rnd(void)
 {
@@ -232,7 +232,7 @@ static inline float frand(float lo, float hi)
     return lo + (hi - lo) * (float)(rnd() >> 8) * (1.0f / 16777216.0f);
 }
 
-/* Цвет с предумноженной альфой (так требует XRender). */
+/* Колір із передмноженою альфою (так вимагає XRender). */
 static XRenderColor premul(float r, float g, float b, float a)
 {
     XRenderColor c;
@@ -243,9 +243,9 @@ static XRenderColor premul(float r, float g, float b, float a)
     return c;
 }
 
-/* ---------- окна ---------- */
+/* ---------- вікна ---------- */
 
-/* Свойство из 32-битных значений; возвращает их число. */
+/* Властивість із 32-бітних значень; повертає їх кількість. */
 static int get_prop32(Window w, Atom prop, Atom type, long *out, int max)
 {
     Atom rtype; int fmt; unsigned long n = 0, left; unsigned char *data = NULL;
@@ -266,7 +266,7 @@ static void ensure_cols(Win *w, int ncols)
         int cap = ncols + 64;
         uint8_t *h = realloc(w->hgt, (size_t)cap), *d = realloc(w->drawn, (size_t)cap),
                 *v = realloc(w->vis, (size_t)cap);
-        if (!h || !d || !v) { fprintf(stderr, "snow: нет памяти\n"); exit(1); }
+        if (!h || !d || !v) { fprintf(stderr, "snow: немає пам'яті\n"); exit(1); }
         w->hgt = h; w->drawn = d; w->vis = v;
         w->cap = cap;
     }
@@ -322,10 +322,10 @@ static void read_props(Win *w)
         for (i = 0; i < 4; i++) w->ge[i] = (int)v[i];
 }
 
-/* Сбросить снег с колонок [c0, c1): карта высот превращается в падающие комья.
- * Вызывается до смены геометрии, поэтому комья появляются на старом месте окна.
- * Снег, которого не было видно (под другим окном, на другом рабочем столе),
- * исчезает молча. */
+/* Скинути сніг із колонок [c0, c1): карта висот перетворюється на грудки, що падають.
+ * Викликається до зміни геометрії, тому грудки з'являються на старому місці вікна.
+ * Сніг, якого не було видно (під іншим вікном, на іншому робочому столі),
+ * зникає мовчки. */
 static void shed(Win *w, int c0, int c1)
 {
     const int emit = !S.paused &&
@@ -351,7 +351,7 @@ static void shed(Win *w, int c0, int c1)
 
 static void deposit(Win *w, int c, void *flake, int amount, int *reused);
 
-/* Окно поехало вверх и подняло на себе снежки (и всё, что на них стоит). */
+/* Вікно поїхало вгору й підняло на собі сніжки (і все, що на них стоїть). */
 static void lift_balls(int widx, int dy, int ny)
 {
     uint8_t lifted[MAX_BALLS] = {0};
@@ -374,7 +374,7 @@ static void lift_balls(int widx, int dy, int ny)
     }
 }
 
-/* После изменения окон: снежок, из-под которого ушла кромка, падает. */
+/* Після зміни вікон: сніжка, з-під якої пішов край, падає. */
 static void validate_balls(void)
 {
     for (int i = 0; i < MAX_BALLS; i++) {
@@ -382,8 +382,8 @@ static void validate_balls(void)
         if (b->state != B_REST || b->sup_ball >= 0 || b->sup_win == 0) continue;
         Win *w = &pool[b->sup_win];
         const int alive = w->used && w->id == b->sup_id;
-        /* Окно ушло на другой рабочий стол (не на экране, но и не свёрнуто):
-         * снежок не падает, а ждёт вместе с ним. */
+        /* Вікно пішло на інший робочий стіл (не на екрані, але й не згорнуте):
+         * сніжка не падає, а чекає разом із ним. */
         if (alive && !(w->flags & (F_VIEWABLE | F_HIDDEN))) {
             if (!b->hidden) { b->hidden = 1; S.balls_moved = 1; }
             continue;
@@ -395,11 +395,11 @@ static void validate_balls(void)
             ok = lx >= 0 && lx / COLW < w->ncols && w->vis[lx / COLW];
         }
         if (!ok) { b->state = B_FALL; b->vy = 0; S.balls_moved = 1; continue; }
-        /* снег под снежком мог уехать: сажаем его обратно на поверхность */
+        /* сніг під сніжкою міг поїхати: садимо її назад на поверхню */
         float ny = (float)(b->sy - w->hgt[((int)b->x - w->x) / COLW]) - b->r + 1;
         if (fabsf(ny - b->y) > 2) { b->y = ny; S.balls_moved = 1; }
     }
-    /* то, что стоит на спрятанном снежке, прячется вместе с ним */
+    /* те, що стоїть на схованій сніжці, ховається разом із нею */
     for (int pass = 0; pass < 3; pass++)
         for (int i = 0; i < MAX_BALLS; i++) {
             Ball *b = &balls[i];
@@ -409,9 +409,9 @@ static void validate_balls(void)
         }
 }
 
-/* Окно сдвинулось по горизонтали на dx, а снег остался на месте: карта высот
- * едет в обратную сторону, и падает только то, что оказалось за краем окна.
- * Вызывается до смены w->x. */
+/* Вікно зсунулося по горизонталі на dx, а сніг лишився на місці: карта висот
+ * їде у зворотний бік, і падає лише те, що опинилося за краєм вікна.
+ * Викликається до зміни w->x. */
 static void shift_cols(Win *w, int dx)
 {
     w->rem += dx;
@@ -432,8 +432,8 @@ static void shift_cols(Win *w, int dx)
     }
 }
 
-/* После сдвига у края окна может остаться отвесная стенка снега: лишнее
- * скатывается и падает с края. */
+/* Після зсуву біля краю вікна може лишитися прямовисна стінка снігу: зайве
+ * скочується й падає з краю. */
 static void relax_edges(Win *w)
 {
     if (w->flags & F_WALLS) return;
@@ -452,8 +452,8 @@ static void relax_edges(Win *w)
     }
 }
 
-/* Видимая рамка: клиент + рамка оконного менеджера − невидимые тени CSD.
- * Здесь же решаем, осыпается ли снег. */
+/* Видима рамка: клієнт + рамка віконного менеджера − невидимі тіні CSD.
+ * Тут же вирішуємо, чи осипається сніг. */
 static void finalize_win(Win *w)
 {
     const int nx = w->cx - w->fe[0] + w->ge[0] - S.x;
@@ -466,7 +466,7 @@ static void finalize_win(Win *w)
     unsigned nf = w->flags & ~(unsigned)(F_SURFACE | F_OCCLUDER);
     if ((nf & F_VIEWABLE) && !(nf & (F_HIDDEN | F_SKIPTYPE)) && nw > 0 && nh > 0) {
         nf |= F_OCCLUDER;
-        /* Развёрнутые окна снег не держат (пауза появится на этапе 4). */
+        /* Розгорнуті вікна сніг не тримають: їхній край на самому верху екрана 4). */
         if (!(nf & (F_MAX | F_FULL)) && ny >= MIN_TOP && ny < S.h && nw >= 8)
             nf |= F_SURFACE;
     }
@@ -475,14 +475,14 @@ static void finalize_win(Win *w)
     if (w->inited) {
         const int dx = nx - w->x, dy = ny - w->y;
         moved = dx || dy || ncols != w->ncols;
-        /* Свернули или развернули — весь снег падает. Окно на другом рабочем
-         * столе (не на экране, но и не свёрнуто) снег сохраняет. */
+        /* Згорнули або розгорнули — весь сніг падає. Вікно на іншому робочому
+         * столі (не на екрані, але й не згорнуте) сніг зберігає. */
         if (nf & (F_HIDDEN | F_MAX | F_FULL))
             shed(w, 0, w->ncols);
         else if (dy > 0)
-            shed(w, 0, w->ncols);       /* окно ушло вниз: снег падает (и может лечь на него же) */
+            shed(w, 0, w->ncols);       /* вікно пішло вниз: сніг падає (і може лягти на нього ж) */
         else if (dx)
-            shift_cols(w, dx);          /* вбок или вверх: снег остаётся на месте */
+            shift_cols(w, dx);          /* убік або вгору: сніг лишається на місці */
         if (dy < 0)
             lift_balls((int)(w - pool), dy, ny);
     }
@@ -491,7 +491,7 @@ static void finalize_win(Win *w)
 
     w->x = nx; w->y = ny; w->w = nw; w->h = nh;
     if (ncols < w->ncols)
-        shed(w, ncols, w->ncols);       /* окно сузили: падает то, что за правым краем */
+        shed(w, ncols, w->ncols);       /* вікно звузили: падає те, що за правим краєм */
     w->flags = nf;
     w->inited = 1;
     ensure_cols(w, ncols);
@@ -512,7 +512,7 @@ static void read_client_list(void)
     int n = get_prop32(S.root, S.a_list, XA_WINDOW, ids, MAX_WINS), nn = 0;
 
     for (int i = 1; i <= MAX_WINS; i++)
-        if (pool[i].used) pool[i].used = 2;            /* кандидат на удаление */
+        if (pool[i].used) pool[i].used = 2;            /* кандидат на видалення */
 
     for (int i = 0; i < n; i++) {
         Window id = (Window)ids[i];
@@ -523,11 +523,11 @@ static void read_client_list(void)
         if (!idx) {
             for (int k = 1; k <= MAX_WINS; k++)
                 if (!pool[k].used) { idx = k; break; }
-            if (!idx) continue;                         /* слишком много окон */
+            if (!idx) continue;                         /* забагато вікон */
             Win *w = &pool[idx];
             uint8_t *h = w->hgt, *d = w->drawn, *v = w->vis; int cap = w->cap;
             memset(w, 0, sizeof *w);
-            w->hgt = h; w->drawn = d; w->vis = v; w->cap = cap;   /* буферы переиспользуем */
+            w->hgt = h; w->drawn = d; w->vis = v; w->cap = cap;   /* буфери використовуємо повторно */
             w->id = id;
             w->maxh = WIN_MAXH;
             w->dirty = D_GEOM | D_PROPS;
@@ -540,7 +540,7 @@ static void read_client_list(void)
         neworder[nn++] = (uint8_t)idx;
     }
     for (int i = 1; i <= MAX_WINS; i++)
-        if (pool[i].used == 2) {                       /* окно закрыто: снег падает */
+        if (pool[i].used == 2) {                       /* вікно закрито: сніг падає */
             shed(&pool[i], 0, pool[i].ncols);
             pool[i].used = 0;
         }
@@ -549,9 +549,9 @@ static void read_client_list(void)
     norder = nn;
 }
 
-/* Какие колонки кромки окна не заслонены окнами выше по стеку.
- * stack_pos = -1 для панели: она поверх обычных окон, её сугроб закрывает
- * только полноэкранное окно. */
+/* Які колонки краю вікна не затулені вікнами вище по стеку.
+ * stack_pos = -1 для панелі: вона поверх звичайних вікон, її замет закриває
+ * лише повноекранне вікно. */
 static void compute_vis(Win *w, int stack_pos)
 {
     if (!(w->flags & F_SURFACE)) {
@@ -604,9 +604,9 @@ static void add_win_edges(int idx)
 
 static uint32_t sig_mix(uint32_t h, uint32_t v) { return (h ^ v) * 16777619u; }
 
-/* Перечитать изменившиеся окна и пересобрать таблицу кромок.
- * Вызывается только по событиям X, не каждый кадр.
- * Возвращает 1, если раскладка действительно изменилась. */
+/* Перечитати змінені вікна й перебудувати таблицю країв.
+ * Викликається лише за подіями X, не кожен кадр.
+ * Повертає 1, якщо розкладка справді змінилася. */
 static int refresh_layout(void)
 {
     if (S.list_dirty) { read_client_list(); S.list_dirty = 0; }
@@ -639,25 +639,25 @@ static int refresh_layout(void)
     add_win_edges(0);
 
     if (S.debug) {
-        fprintf(stderr, "--- окна (снизу вверх), оверлей %dx%d ---\n", S.w, S.h);
+        fprintf(stderr, "--- вікна (знизу вгору), оверлей %dx%d ---\n", S.w, S.h);
         for (int i = 0; i < norder; i++) {
             Win *w = &pool[order[i]];
             int nv = 0;
             for (int c = 0; c < w->ncols; c++) nv += w->vis[c];
-            fprintf(stderr, "0x%07lx  %5d,%-5d %4dx%-4d %s%s%s%s%s видимых колонок %d/%d\n",
+            fprintf(stderr, "0x%07lx  %5d,%-5d %4dx%-4d %s%s%s%s%s видимих колонок %d/%d\n",
                     (unsigned long)w->id, w->x, w->y, w->w, w->h,
-                    (w->flags & F_SURFACE) ? "ДЕРЖИТ-СНЕГ " : "",
-                    (w->flags & F_VIEWABLE) ? "" : "не-на-экране ",
-                    (w->flags & F_HIDDEN) ? "свёрнуто " : "",
-                    (w->flags & (F_MAX | F_FULL)) ? "развёрнуто " : "",
-                    (w->flags & F_SKIPTYPE) ? "служебное " : "",
+                    (w->flags & F_SURFACE) ? "ТРИМАЄ-СНІГ " : "",
+                    (w->flags & F_VIEWABLE) ? "" : "не-на-екрані ",
+                    (w->flags & F_HIDDEN) ? "згорнуто " : "",
+                    (w->flags & (F_MAX | F_FULL)) ? "розгорнуто " : "",
+                    (w->flags & F_SKIPTYPE) ? "службове " : "",
                     nv, w->ncols);
         }
     }
     return 1;
 }
 
-/* ---------- снежинки ---------- */
+/* ---------- сніжинки ---------- */
 
 static void flake_spawn(Flake *f, int initial)
 {
@@ -671,13 +671,13 @@ static void flake_spawn(Flake *f, int initial)
     f->freq  = frand(18, 45);                 /* ≈ 0.07–0.18 Гц */
     f->phase = frand(0, SIN_N);
     f->x0    = frand(0, (float)S.w);
-    /* В начале размазываем по высоте над экраном, чтобы снег пошёл плавно. */
+    /* На початку розмазуємо по висоті над екраном, щоб сніг пішов плавно. */
     f->y     = initial == 2 ? frand(0, (float)S.h)
              : initial ? frand(-(float)S.h, 0) : frand(-40, -4);
 }
 
-/* Предел высоты плавно меняется вдоль кромки, чтобы полный сугроб
- * оставался волнистым, а не превращался в ровную плиту. */
+/* Межа висоти плавно змінюється вздовж краю, щоб повний замет
+ * лишався хвилястим, а не перетворювався на рівну плиту. */
 static inline int col_cap(const Win *w, int c)
 {
     float n = 4.0f * sin_tab[(unsigned)(c * 5 + (int)w->seed) & (SIN_N - 1)]
@@ -692,7 +692,7 @@ static inline void mark_col(Win *w, int c)
     if (c > w->d_hi) w->d_hi = c;
 }
 
-/* Снег, скатившийся с края окна, падает дальше комом. dir: -1 влево, +1 вправо. */
+/* Сніг, що скотився з краю вікна, падає далі грудкою. dir: -1 ліворуч, +1 праворуч. */
 static void spawn_edge_chunks(Win *w, int dir, int count)
 {
     const int ec = dir < 0 ? 0 : w->ncols - 1;
@@ -709,9 +709,9 @@ static void spawn_edge_chunks(Win *w, int dir, int count)
     }
 }
 
-/* Снег лёг в колонку c. Каждая единица скатывается по склону, пока перепад не
- * меньше угла естественного откоса; с края окна падает вниз. Одна упавшая с
- * края единица превращается обратно в ту же снежинку, остальные — в комья. */
+/* Сніг ліг у колонку c. Кожна одиниця скочується схилом, поки перепад не
+ * менший за кут природного укосу; з краю вікна падає вниз. Одна одиниця, що
+ * впала з краю, перетворюється назад на ту саму сніжинку, решта — на грудки. */
 static void deposit(Win *w, int c, void *flake, int amount, int *reused)
 {
     Flake *f = flake;
@@ -748,7 +748,7 @@ static void deposit(Win *w, int c, void *flake, int amount, int *reused)
     if (fell_r) spawn_edge_chunks(w, 1, fell_r);
 }
 
-/* Снежинка долетела: появляется сверху заново, а на перерыве — ждёт за экраном. */
+/* Сніжинка долетіла: з'являється згори знову, а на перерві — чекає за екраном. */
 static inline void flake_retire(Flake *f)
 {
     if (S.snowing) flake_spawn(f, 0);
@@ -758,7 +758,7 @@ static inline void flake_retire(Flake *f)
 static void physics_step(void)
 {
     const float dt = S.dt;
-    S.wind_phase += 2.0f * dt;                /* очень медленный ветер */
+    S.wind_phase += 2.0f * dt;                /* дуже повільний вітер */
     if (S.wind_phase >= SIN_N) S.wind_phase -= SIN_N;
     const float wind = 10.0f * sin_tab[(int)S.wind_phase & (SIN_N - 1)];
     const float w = (float)S.w, h = (float)S.h;
@@ -768,7 +768,7 @@ static void physics_step(void)
         Flake *f = &flakes[i];
         if (f->parked) {
             if (!S.snowing) continue;
-            f->parked = 0;                    /* снегопад возобновился */
+            f->parked = 0;                    /* снігопад відновився */
             flake_spawn(f, 1);
         }
         airborne++;
@@ -784,7 +784,7 @@ static void physics_step(void)
         f->x = (int16_t)x;
         if (f->y < 0) continue;
 
-        /* Оседание: O(1) — смотрим только кромки в своей колонке экрана. */
+        /* Осідання: O(1) — дивимося лише краї у своїй колонці екрана. */
         const int sz = f->cls == CLS_FAR ? 1 : 2;
         const int bottom = (int)f->y + sz, prevb = (int)prev_y + sz;
         const int sc = x / COLW;
@@ -795,7 +795,7 @@ static void physics_step(void)
             if (lx < 0) continue;
             int lc = lx / COLW;
             if (lc >= sw->ncols || !sw->vis[lc]) continue;
-            /* Снежинка должна прийти сверху, а не лететь перед самим окном. */
+            /* Сніжинка має прийти згори, а не летіти перед самим вікном. */
             if (bottom >= e[k].y - sw->hgt[lc] && prevb <= e[k].y + 1) {
                 int reused = 0;
                 deposit(sw, lc, f, S.accum * (1 + f->cls), &reused);
@@ -804,12 +804,12 @@ static void physics_step(void)
             }
         }
         if (f->y >= h)
-            flake_retire(f);         /* панель закрыта окном: просто заново сверху */
+            flake_retire(f);         /* панель закрита вікном: просто знову згори */
     }
     S.airborne = airborne;
 }
 
-/* Комья: падают с ускорением, ложатся на первую кромку ниже (кроме своего окна). */
+/* Грудки: падають із прискоренням, лягають на перший край нижче (крім свого вікна). */
 static void chunks_step(void)
 {
     const float dt = S.dt;
@@ -834,7 +834,7 @@ static void chunks_step(void)
             int lc = lx / COLW;
             if (lc >= sw->ncols || !sw->vis[lc]) continue;
             if (bottom >= e[j].y - sw->hgt[lc] && prevb <= e[j].y + 1) {
-                int reused = 1;                 /* с края ком уже не отскакивает */
+                int reused = 1;                 /* з краю грудка вже не відскакує */
                 deposit(sw, lc, NULL, k->mass, &reused);
                 k->dead = 1;
                 break;
@@ -844,7 +844,7 @@ static void chunks_step(void)
     }
 }
 
-/* ---------- снежки ---------- */
+/* ---------- сніжки ---------- */
 
 static int ball_at(int x, int y)
 {
@@ -864,7 +864,7 @@ static int ball_has_rider(int i)
     return 0;
 }
 
-/* Правая кнопка: снежок рассыпается обратно в снег. */
+/* Права кнопка: сніжка розсипається назад у сніг. */
 static void ball_crumble(int i)
 {
     Ball *b = &balls[i];
@@ -887,8 +887,8 @@ static void ball_crumble(int i)
     S.balls_moved = 1;
 }
 
-/* Катим снежок по сугробу: он едет за мышью вдоль кромки и забирает снег
- * из карты высот под собой. */
+/* Котимо сніжку по замету: вона їде за мишею вздовж краю й забирає сніг
+ * із карти висот під собою. */
 static void ball_roll(void)
 {
     const int px = S.ptr_x, py = S.ptr_y;
@@ -911,7 +911,7 @@ static void ball_roll(void)
     Ball *b = NULL;
     if (S.roll >= 0) {
         Ball *r = &balls[S.roll];
-        /* продолжаем катить тот же шарик, только если мышь рядом с ним */
+        /* продовжуємо котити ту саму сніжку, лише якщо миша поруч із нею */
         if (r->state == B_REST && r->sup_ball < 0 && r->sup_win == widx && r->sy == ey &&
             fabsf(r->x - (float)px) <= r->r + 48)
             b = r;
@@ -925,10 +925,10 @@ static void ball_roll(void)
         }
     }
     if (!b) {
-        if (w->hgt[lc] < 2) return;            /* снега тут нет — катать нечего */
+        if (w->hgt[lc] < 2) return;            /* снігу тут немає — котити нема чого */
         for (int i = 0; i < MAX_BALLS; i++)
             if (balls[i].state == B_FREE) { b = &balls[i]; S.roll = i; break; }
-        if (!b) return;                        /* слишком много снежков */
+        if (!b) return;                        /* забагато сніжок */
         memset(b, 0, sizeof *b);
         b->state = B_REST; b->sup_ball = -1;
         b->sup_win = (uint8_t)widx; b->sup_id = w->id; b->sy = ey;
@@ -946,8 +946,8 @@ static void ball_roll(void)
 
     if (b->r < BALL_MAXR) {
         const float max_area = 3.14159f * BALL_MAXR * BALL_MAXR;
-        /* Шарик снимает верхние 2 px снега с каждой колонки, по которой
-         * прошёл: чем дольше катишь, тем он больше. */
+        /* Сніжка знімає верхні 2 px снігу з кожної колонки, якою
+         * пройшла: що довше котиш, то вона більша. */
         float lo = b->x < nx ? b->x : nx, hi = b->x > nx ? b->x : nx;
         int c0 = ((int)lo - w->x) / COLW, c1 = ((int)hi - w->x) / COLW;
         if (c0 < 0) c0 = 0;
@@ -962,13 +962,13 @@ static void ball_roll(void)
         if (b->r > BALL_MAXR) b->r = BALL_MAXR;
     }
     b->x = nx;
-    b->y = (float)(ey - w->hgt[((int)nx - w->x) / COLW]) - b->r + 1;   /* лежит на снегу */
+    b->y = (float)(ey - w->hgt[((int)nx - w->x) / COLW]) - b->r + 1;   /* лежить на снігу */
     S.balls_moved = 1;
 }
 
 static void balls_step(void)
 {
-    /* --- мышь (только пока зажата клавиша снежков) --- */
+    /* --- миша (лише поки затиснуто клавішу сніжок) --- */
     if (S.grab) {
         if (S.click) {
             int i = ball_at(S.ptr_x, S.ptr_y);
@@ -994,14 +994,14 @@ static void balls_step(void)
         if (S.held >= 0) { balls[S.held].state = B_FALL; balls[S.held].vy = 0; S.held = -1; }
     }
 
-    /* --- физика --- */
+    /* --- фізика --- */
     const float dt = S.dt;
     for (int i = 0; i < MAX_BALLS; i++) {
         Ball *b = &balls[i];
         if (b->state == B_REST && b->sup_ball >= 0) {
             Ball *sb = &balls[b->sup_ball];
             if (sb->state != B_REST || sb->x != b->sbx || sb->y != b->sby) {
-                b->state = B_FALL; b->vy = 0;      /* опора ушла */
+                b->state = B_FALL; b->vy = 0;      /* опора зникла */
             }
         }
         if (b->state != B_FALL) continue;
@@ -1013,7 +1013,7 @@ static void balls_step(void)
         S.balls_moved = 1;
         const float bottom = b->y + b->r, prevb = prev + b->r;
 
-        /* на другой снежок: меньший встаёт сверху, больший скатывается вбок */
+        /* на іншу сніжку: менша стає зверху, більша скочується вбік */
         int landed = 0;
         for (int j = 0; j < MAX_BALLS && !landed; j++) {
             Ball *o = &balls[j];
@@ -1032,7 +1032,7 @@ static void balls_step(void)
         }
         if (landed) continue;
 
-        /* на кромку окна или на панель */
+        /* на край вікна або на панель */
         const int x = (int)b->x, sc = x / COLW;
         for (int k = 0, n = nedges[sc]; k < n; k++) {
             int ey = edges[sc][k].y;
@@ -1048,14 +1048,14 @@ static void balls_step(void)
                 break;
             }
         }
-        if (!landed && bottom >= (float)S.h) {      /* панель закрыта полноэкранным окном */
+        if (!landed && bottom >= (float)S.h) {      /* панель закрита повноекранним вікном */
             b->y = (float)S.h - b->r;
             b->state = B_REST; b->sup_ball = -1; b->sup_win = 0; b->sup_id = 0; b->sy = S.h;
         }
     }
 }
 
-/* Круг — стопка горизонтальных полосок; справа снизу лёгкая тень для объёма. */
+/* Коло — стос горизонтальних смужок; праворуч знизу легка тінь для об'єму. */
 static void ball_spans(const Ball *b, int *nb, int *ns)
 {
     const int cx = (int)b->x, cy = (int)b->y;
@@ -1072,8 +1072,8 @@ static void ball_spans(const Ball *b, int *nb, int *ns)
     }
 }
 
-/* Три снежка друг на друге, снизу вверх от большого к маленькому — снеговик:
- * глаза, морковка, пуговицы и шарф. */
+/* Три сніжки одна на одній, знизу вгору від великої до малої — сніговик:
+ * очі, морквина, ґудзики й шарф. */
 static void snowman_deco(int *ndk, int *nor, int *nrd)
 {
     for (int i = 0; i < MAX_BALLS; i++) {
@@ -1089,21 +1089,21 @@ static void snowman_deco(int *ndk, int *nor, int *nrd)
         const int ex = r / 3 > 1 ? r / 3 : 2, es = r >= 9 ? 2 : 1;
         deco_dark[(*ndk)++] = (XRectangle){(short)(cx - ex - es + 1), (short)(cy - r / 3), (unsigned short)es, (unsigned short)es};
         deco_dark[(*ndk)++] = (XRectangle){(short)(cx + ex), (short)(cy - r / 3), (unsigned short)es, (unsigned short)es};
-        /* морковка: толще у основания, тоньше к кончику */
+        /* морквина: товща біля основи, тонша до кінчика */
         deco_orange[(*nor)++] = (XRectangle){(short)cx, (short)(cy + 1), (unsigned short)(r / 2 + 2), 2};
         deco_orange[(*nor)++] = (XRectangle){(short)(cx + r / 2 + 2), (short)(cy + 2), (unsigned short)(r / 3 + 1), 1};
-        /* пуговицы на среднем шаре */
+        /* ґудзики на середній кулі */
         const int mx = (int)m->x, my = (int)m->y, mr = (int)m->r;
         deco_dark[(*ndk)++] = (XRectangle){(short)mx, (short)(my - mr / 3), (unsigned short)es, (unsigned short)es};
         deco_dark[(*ndk)++] = (XRectangle){(short)mx, (short)(my + mr / 4), (unsigned short)es, (unsigned short)es};
-        /* шарф на стыке головы и туловища и свисающий конец */
+        /* шарф на стику голови й тулуба та кінець, що звисає */
         const int sw = r * 8 / 5, sh = r >= 9 ? 3 : 2;
         deco_red[(*nrd)++] = (XRectangle){(short)(cx - sw / 2), (short)(cy + r - sh + 1), (unsigned short)sw, (unsigned short)sh};
         deco_red[(*nrd)++] = (XRectangle){(short)(cx + sw / 4), (short)(cy + r + 1), (unsigned short)(sh), (unsigned short)(r / 2 + 2)};
     }
 }
 
-/* ---------- отрисовка ---------- */
+/* ---------- малювання ---------- */
 
 static inline int flake_rects(XRectangle *out, int cls, int x, int y)
 {
@@ -1114,7 +1114,7 @@ static inline int flake_rects(XRectangle *out, int cls, int x, int y)
     case CLS_MID:
         out[0] = (XRectangle){(short)x, (short)y, 2, 2};
         return 1;
-    default: /* маленький крестик 3×3 */
+    default: /* маленький хрестик 3×3 */
         out[0] = (XRectangle){(short)(x - 1), (short)y, 3, 1};
         out[1] = (XRectangle){(short)x, (short)(y - 1), 1, 3};
         return 2;
@@ -1142,8 +1142,8 @@ static inline void push_rect(XRectangle *buf, int *n, void (*flush)(void), int x
     buf[(*n)++] = (XRectangle){(short)x, (short)y, (unsigned short)w, (unsigned short)h};
 }
 
-/* Привести нарисованное к карте высот в диапазоне колонок [lo, hi].
- * Соседние колонки с одинаковым изменением сливаются в один прямоугольник. */
+/* Привести намальоване до карти висот у діапазоні колонок [lo, hi].
+ * Сусідні колонки з однаковою зміною зливаються в один прямокутник. */
 static void sync_win(Win *w, int lo, int hi)
 {
     if (lo < 0) lo = 0;
@@ -1163,7 +1163,7 @@ static void sync_win(Win *w, int lo, int hi)
     w->d_lo = w->ncols; w->d_hi = -1;
 }
 
-/* Стирая снежинку, можно задеть сугроб: возвращаем его пиксели на место. */
+/* Стираючи сніжинку, можна зачепити замет: повертаємо його пікселі на місце. */
 static inline int repair(XRectangle *out, const XRectangle *r)
 {
     int n = 0;
@@ -1221,34 +1221,34 @@ static void set_timer(int on)
     S.idle = 0;
 }
 
-/* Включить или снять паузу. Возвращает 1, если состояние изменилось. */
+/* Увімкнути або зняти паузу. Повертає 1, якщо стан змінився. */
 static int update_pause(void)
 {
     const int want = S.user_paused || S.locked || (S.auto_pause && S.blocked);
     if (want == S.paused) return 0;
     S.paused = want;
     if (want) {
-        /* Прячем оверлей и останавливаем таймер. Дальше процесс просыпается
-         * только по событиям X. */
+        /* Ховаємо оверлей і зупиняємо таймер. Далі процес прокидається
+         * лише за подіями X. */
         nchunks = 0;
         if (S.grab) { S.grab = 0; S.btn = 0; set_input(0); }
         XUnmapWindow(S.dpy, S.win);
         set_timer(0);
     } else {
         XMapRaised(S.dpy, S.win);
-        full_redraw();                  /* содержимое скрытого окна не сохраняется */
+        full_redraw();                  /* вміст схованого вікна не зберігається */
         set_timer(1);
     }
-    if (S.debug) fprintf(stderr, want ? "=== пауза ===\n" : "=== снег идёт ===\n");
+    if (S.debug) fprintf(stderr, want ? "=== пауза ===\n" : "=== сніг іде ===\n");
     return 1;
 }
 
-/* Применить изменения окон: пауза, возобновление или перерисовка. */
+/* Застосувати зміни вікон: пауза, відновлення або перемальовування. */
 static void apply_layout(void)
 {
     if (S.area_dirty) {
-        /* Изменилась рабочая область (высота панели, разрешение экрана):
-         * двигаем оверлей и панель-«землю», геометрию окон считаем заново. */
+        /* Змінилася робоча область (висота панелі, роздільність екрана):
+         * рухаємо оверлей і панель-«землю», геометрію вікон рахуємо наново. */
         const int ox = S.x, oy = S.y, ow = S.w, oh = S.h;
         S.area_dirty = 0;
         read_workarea();
@@ -1268,7 +1268,7 @@ static void apply_layout(void)
         full_redraw();
 }
 
-/* "Ctrl+Alt+s" → модификаторы и код клавиши. */
+/* "Ctrl+Alt+s" → модифікатори й код клавіші. */
 static int parse_hotkey(const char *spec, Hot *out)
 {
     char buf[64];
@@ -1292,15 +1292,15 @@ static int parse_hotkey(const char *spec, Hot *out)
     return 0;
 }
 
-/* Глобальная клавиша: сервер сам пришлёт событие, опрашивать ничего не надо.
- * Регистрируем и варианты с NumLock/CapsLock. Возвращает 0 при успехе. */
+/* Глобальна клавіша: сервер сам надішле подію, опитувати нічого не треба.
+ * Реєструємо й варіанти з NumLock/CapsLock. Повертає 0 у разі успіху. */
 static int setup_hotkey(const char *spec, Hot *out, const char *what)
 {
     static const unsigned locks[4] = {0, LockMask, Mod2Mask, LockMask | Mod2Mask};
     Hot h;
     if (!strcmp(spec, "none")) return -1;
     if (parse_hotkey(spec, &h) < 0) {
-        fprintf(stderr, "snow: не понимаю клавишу \"%s\" (пример: Ctrl+Alt+s)\n", spec);
+        fprintf(stderr, "snow: не розумію клавішу \"%s\" (приклад: Ctrl+Alt+s)\n", spec);
         return -1;
     }
     S.grab_failed = 0;
@@ -1308,7 +1308,7 @@ static int setup_hotkey(const char *spec, Hot *out, const char *what)
         XGrabKey(S.dpy, (int)h.keycode, h.mods | locks[i], S.root, False, GrabModeAsync, GrabModeAsync);
     XSync(S.dpy, False);
     if (S.grab_failed) {
-        fprintf(stderr, "snow: клавиша %s (%s) уже занята другой программой\n", spec, what);
+        fprintf(stderr, "snow: клавішу %s (%s) вже зайняла інша програма\n", spec, what);
         return -1;
     }
     *out = h;
@@ -1321,7 +1321,7 @@ static inline int hot_match(const XKeyEvent *k, const Hot *h)
     return h->keycode && k->keycode == h->keycode && (k->state & MOD_MASK) == h->mods;
 }
 
-/* ---------- режим «с перерывами» ---------- */
+/* ---------- режим «з перервами» ---------- */
 
 static void set_cycle_timer(int sec)
 {
@@ -1334,11 +1334,11 @@ static void set_cycle_timer(int sec)
 static void set_cycle(int on)
 {
     S.cycle = on;
-    S.snowing = 1;                      /* и включение, и выключение начинаются со снегопада */
+    S.snowing = 1;                      /* і ввімкнення, і вимкнення починаються зі снігопаду */
     set_cycle_timer(on ? S.cycle_on : 0);
     S.kick = 1;
     if (S.debug)
-        fprintf(stderr, on ? "=== режим с перерывами: %d с из %d ===\n" : "=== снег идёт постоянно ===\n",
+        fprintf(stderr, on ? "=== режим з перервами: %d с із %d ===\n" : "=== сніг іде постійно ===\n",
                 S.cycle_on, S.cycle_period);
 }
 
@@ -1348,13 +1348,13 @@ static void cycle_fire(void)
     S.snowing = !S.snowing;
     set_cycle_timer(S.snowing ? S.cycle_on : S.cycle_period - S.cycle_on);
     S.kick = 1;
-    if (S.debug) fprintf(stderr, S.snowing ? "=== снегопад начался ===\n" : "=== перерыв ===\n");
+    if (S.debug) fprintf(stderr, S.snowing ? "=== снігопад почався ===\n" : "=== перерва ===\n");
 }
 
-/* ---------- блокировка экрана ---------- */
+/* ---------- блокування екрана ---------- */
 
-/* Экран блокировки — окно без рамки во весь экран. Запоминаем такие окна по
- * событиям создания, а класс проверяем только когда окно показывают. */
+/* Екран блокування — вікно без рамки на весь екран. Запам'ятовуємо такі вікна за
+ * подіями створення, а клас перевіряємо лише коли вікно показують. */
 #define MAX_FULLW 8
 static struct { Window id; int mapped; } fullw[MAX_FULLW];
 
@@ -1398,20 +1398,20 @@ static void update_locked(void)
     for (int i = 0; i < MAX_FULLW; i++)
         if (fullw[i].id != None && fullw[i].mapped) l = 1;
     if (l != S.locked && S.debug)
-        fprintf(stderr, l ? "=== экран заблокирован ===\n" : "=== экран разблокирован ===\n");
+        fprintf(stderr, l ? "=== екран заблоковано ===\n" : "=== екран розблоковано ===\n");
     S.locked = l;
 }
 
-/* Область ввода оверлея меняется только по нажатию и отпусканию клавиши
- * снежков: зажата — оверлей ловит мышь, отпущена — всё проходит насквозь. */
+/* Область введення оверлея змінюється лише за натисканням і відпусканням клавіші
+ * сніжок: затиснуто — оверлей ловить мишу, відпущено — усе проходить наскрізь. */
 static void set_input(int on)
 {
     if (on) XShapeCombineMask(S.dpy, S.win, ShapeInput, 0, 0, None, ShapeSet);
     else    XShapeCombineRectangles(S.dpy, S.win, ShapeInput, 0, 0, NULL, 0, ShapeSet, Unsorted);
 }
 
-/* Порядок важен: стираем старые снежинки → правим сугробы → чиним задетое →
- * рисуем снежинки. Пиксели через наш процесс не проходят. */
+/* Порядок важливий: стираємо старі сніжинки → правимо замети → лагодимо зачеплене →
+ * малюємо сніжинки. Пікселі через наш процес не проходять. */
 static void render(void)
 {
     int ne = 0, nr = 0, nk = 0, nd[CLS_COUNT] = {0};
@@ -1424,7 +1424,7 @@ static void render(void)
             ne++;
             k->drawn = 0;
         }
-        if (k->dead) {                          /* удаляем, переставляя последний на его место */
+        if (k->dead) {                          /* видаляємо, переставляючи останню на її місце */
             *k = chunks[--nchunks];
             continue;
         }
@@ -1446,7 +1446,7 @@ static void render(void)
             f->drawn = 0;
         }
         if (f->y < -2.0f)
-            continue;                           /* ещё над экраном */
+            continue;                           /* ще над екраном */
 
         int x = f->x, y = (int)f->y, c = f->cls;
         nd[c] += flake_rects(&draw_rects[c][nd[c]], c, x, y);
@@ -1468,8 +1468,8 @@ static void render(void)
     if (nr)
         XRenderFillRectangles(S.dpy, PictOpSrc, S.pic, &drift_color, repair_rects, nr);
 
-    /* Снежки рисуем каждый кадр поверх сугробов: их мало, а стирание снежинок
-     * иначе оставляло бы в них дырки. */
+    /* Сніжки малюємо кожен кадр поверх заметів: їх мало, а стирання сніжинок
+     * інакше лишало б у них дірки. */
     int nb = 0, ns = 0, ndk = 0, nor = 0, nrd = 0;
     for (int i = 0; i < MAX_BALLS; i++)
         if (balls[i].state != B_FREE && !balls[i].hidden) ball_spans(&balls[i], &nb, &ns);
@@ -1491,7 +1491,7 @@ static void render(void)
 
 /* ---------- X11 ---------- */
 
-/* Рабочая область (экран без панели). Нижняя граница — это «земля». */
+/* Робоча область (екран без панелі). Нижня межа — це «земля». */
 static void read_workarea(void)
 {
     int sw = DisplayWidth(S.dpy, S.scr), sh = DisplayHeight(S.dpy, S.scr);
@@ -1503,8 +1503,8 @@ static void read_workarea(void)
         && v[2] > 0 && v[3] > 0) {
         S.x = (int)v[0]; S.y = (int)v[1]; S.w = (int)v[2]; S.h = (int)v[3];
     }
-    /* Окно размером ровно с монитор Muffin считает полноэкранным (и прячет
-     * панель). Поэтому оверлей всегда хотя бы на пиксель меньше экрана. */
+    /* Вікно розміром точно з монітор Muffin вважає повноекранним (і ховає
+     * панель). Тому оверлей завжди хоча б на піксель менший за екран. */
     if (S.w == sw && S.h == sh)
         S.h = sh - 1;
     if (S.w > MAX_SCOLS * COLW)
@@ -1538,7 +1538,7 @@ static int create_overlay(void)
 {
     XVisualInfo vi;
     if (!XMatchVisualInfo(S.dpy, S.scr, 32, TrueColor, &vi)) {
-        fprintf(stderr, "snow: нет 32-битного визуала (нужен композитор)\n");
+        fprintf(stderr, "snow: немає 32-бітного візуала (потрібен композитор)\n");
         return -1;
     }
 
@@ -1561,12 +1561,12 @@ static int create_overlay(void)
     XChangeProperty(S.dpy, S.win, S.a_type, XA_ATOM, 32, PropModeReplace,
                     (unsigned char *)&notif, 1);
 
-    /* Пустая область ввода: все клики и движения мыши проходят насквозь. */
+    /* Порожня область введення: усі клацання й рухи миші проходять наскрізь. */
     XShapeCombineRectangles(S.dpy, S.win, ShapeInput, 0, 0, NULL, 0, ShapeSet, Unsorted);
 
     XRenderPictFormat *pf = XRenderFindVisualFormat(S.dpy, vi.visual);
     if (!pf) {
-        fprintf(stderr, "snow: XRender не знает формат визуала\n");
+        fprintf(stderr, "snow: XRender не знає формат візуала\n");
         return -1;
     }
     S.pic = XRenderCreatePicture(S.dpy, S.win, pf, 0, NULL);
@@ -1582,7 +1582,7 @@ static void handle_event(XEvent *e)
         Atom a = e->xproperty.atom;
         if (e->xproperty.window == S.root) {
             if (a == S.a_list) { S.list_dirty = 1; S.layout_dirty = 1; }
-            else if (a == S.a_workarea) S.area_dirty = 1;      /* панель или экран изменились */
+            else if (a == S.a_workarea) S.area_dirty = 1;      /* панель або екран змінилися */
         } else if (a == S.a_state || a == S.a_type || a == S.a_fext || a == S.a_gext) {
             Win *w = find_win(e->xproperty.window);
             if (w) { w->dirty |= D_PROPS; S.layout_dirty = 1; }
@@ -1603,7 +1603,7 @@ static void handle_event(XEvent *e)
         }
         break;
     case Expose:
-        if (e->xexpose.count == 0) S.need_full = 1;        /* например, после сна */
+        if (e->xexpose.count == 0) S.need_full = 1;        /* наприклад, після сну */
         break;
     case CreateNotify:
         if (e->xcreatewindow.parent == S.root && e->xcreatewindow.override_redirect &&
@@ -1667,7 +1667,7 @@ static void handle_event(XEvent *e)
     }
 }
 
-/* ---------- настройки ---------- */
+/* ---------- налаштування ---------- */
 
 static char cfg_pause_key[64] = "Ctrl+Alt+s";
 static char cfg_cycle_key[64] = "Ctrl+Alt+c";
@@ -1687,7 +1687,7 @@ static char *trim(char *p)
     return p;
 }
 
-/* Файл вида «ключ = значение», # — комментарий. Отсутствие файла не ошибка. */
+/* Файл виду «ключ = значення», # — коментар. Відсутність файлу не помилка. */
 static void load_config(const char *path)
 {
     FILE *f = fopen(path, "r");
@@ -1713,7 +1713,7 @@ static void load_config(const char *path)
         else if (!strcmp(k, "cycle_period_seconds")) S.cycle_period = atoi(v);
         else if (!strcmp(k, "pause_when_maximized")) S.auto_pause = cfg_bool(v);
         else if (!strcmp(k, "start_paused")) cfg_start_paused = cfg_bool(v);
-        else fprintf(stderr, "snow: неизвестный ключ в конфиге: %s\n", k);
+        else fprintf(stderr, "snow: невідомий ключ у конфігу: %s\n", k);
     }
     fclose(f);
 }
@@ -1721,9 +1721,9 @@ static void load_config(const char *path)
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-        "использование: %s [-c конфиг] [-n снежинок] [-f fps] [-a накопление]\n"
-        "       [-k клавиша_паузы] [-K клавиша_режима] [-b клавиша_снежков] [-C] [-M] [-w] [-d]\n"
-        "настройки по умолчанию: ~/.config/snow/snow.conf\n", argv0);
+        "використання: %s [-c конфіг] [-n сніжинок] [-f fps] [-a накопичення]\n"
+        "       [-k клавіша_паузи] [-K клавіша_режиму] [-b клавіша_сніжок] [-C] [-M] [-w] [-d]\n"
+        "налаштування за замовчуванням: ~/.config/snow/snow.conf\n", argv0);
 }
 
 int main(int argc, char **argv)
@@ -1735,7 +1735,7 @@ int main(int argc, char **argv)
     S.cycle_period = 600;
     S.held = S.roll = -1;
 
-    /* Порядок: значения по умолчанию → конфиг → ключи командной строки. */
+    /* Порядок: значення за замовчуванням → конфіг → ключі командного рядка. */
     char cfg_path[512];
     const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
     if (xdg && *xdg) snprintf(cfg_path, sizeof cfg_path, "%s/snow/snow.conf", xdg);
@@ -1777,7 +1777,7 @@ int main(int argc, char **argv)
 
     S.dpy = XOpenDisplay(NULL);
     if (!S.dpy) {
-        fprintf(stderr, "snow: не удалось открыть дисплей X11\n");
+        fprintf(stderr, "snow: не вдалося відкрити дисплей X11\n");
         return 1;
     }
     S.scr  = DefaultScreen(S.dpy);
@@ -1786,14 +1786,14 @@ int main(int argc, char **argv)
 
     int ev, err;
     if (!XShapeQueryExtension(S.dpy, &ev, &err) || !XRenderQueryExtension(S.dpy, &ev, &err)) {
-        fprintf(stderr, "snow: нужны расширения SHAPE и RENDER\n");
+        fprintf(stderr, "snow: потрібні розширення SHAPE і RENDER\n");
         return 1;
     }
 
-    /* Второй экземпляр не нужен: два оверлея удвоили бы нагрузку. */
+    /* Другий екземпляр не потрібен: два оверлеї подвоїли б навантаження. */
     Atom a_sel = XInternAtom(S.dpy, "_SNOW_OVERLAY_RUNNING", False);
     if (XGetSelectionOwner(S.dpy, a_sel) != None) {
-        fprintf(stderr, "snow: уже запущен\n");
+        fprintf(stderr, "snow: вже запущено\n");
         return 3;
     }
 
@@ -1816,7 +1816,7 @@ int main(int argc, char **argv)
     orange_color        = premul(0.93f, 0.48f, 0.12f, 1.00f);
     red_color           = premul(0.70f, 0.16f, 0.18f, 1.00f);
 
-    /* Верхний край панели: нижний край оверлея, снег с краёв не осыпается. */
+    /* Верхній край панелі: нижній край оверлея, сніг із країв не осипається. */
     Win *g = &pool[0];
     g->used = 1;
     g->x = 0; g->y = S.h; g->w = S.w; g->h = 1;
@@ -1831,31 +1831,31 @@ int main(int argc, char **argv)
     for (int i = 0; i < S.nflakes; i++)
         flake_spawn(&flakes[i], warm ? 2 : 1);
 
-    setup_hotkey(cfg_pause_key, &S.pause_hot, "пауза и продолжение");
-    setup_hotkey(cfg_cycle_key, &S.cycle_hot, "режим с перерывами");
+    setup_hotkey(cfg_pause_key, &S.pause_hot, "пауза й продовження");
+    setup_hotkey(cfg_cycle_key, &S.cycle_hot, "режим з перервами");
 
     if (strcmp(cfg_ball_key, "none") != 0) {
         KeySym ks = XStringToKeysym(cfg_ball_key);
         KeyCode kc = ks == NoSymbol ? 0 : XKeysymToKeycode(S.dpy, ks);
         if (!kc)
-            fprintf(stderr, "snow: не понимаю клавишу снежков \"%s\" (пример: Control_R)\n", cfg_ball_key);
+            fprintf(stderr, "snow: не розумію клавішу сніжок \"%s\" (приклад: Control_R)\n", cfg_ball_key);
         else {
-            /* Без автоповтора: пока клавишу держат, приходит только нажатие. */
+            /* Без автоповтору: поки клавішу тримають, надходить лише натискання. */
             XkbSetDetectableAutoRepeat(S.dpy, True, NULL);
             S.grab_failed = 0;
             XGrabKey(S.dpy, kc, AnyModifier, S.root, False, GrabModeAsync, GrabModeAsync);
             XSync(S.dpy, False);
             if (S.grab_failed)
-                fprintf(stderr, "snow: клавиша снежков %s уже занята другой программой\n", cfg_ball_key);
+                fprintf(stderr, "snow: клавішу сніжок %s вже зайняла інша програма\n", cfg_ball_key);
             else {
                 S.ball_keycode = kc;
-                fprintf(stderr, "snow: снежки — держите %s и ведите мышью по сугробу\n", cfg_ball_key);
+                fprintf(stderr, "snow: сніжки — тримайте %s і ведіть мишею по замету\n", cfg_ball_key);
             }
         }
     }
 
-    /* Слушаем список окон, рабочую область и появление окон верхнего уровня
-     * (для экрана блокировки); дальше — только по событиям. */
+    /* Слухаємо список вікон, робочу область і появу вікон верхнього рівня
+     * (для екрана блокування); далі — лише за подіями. */
     XSelectInput(S.dpy, S.root, PropertyChangeMask | SubstructureNotifyMask);
     S.list_dirty = S.layout_dirty = 1;
 
@@ -1873,8 +1873,8 @@ int main(int argc, char **argv)
     set_cycle(S.cycle);
     S.user_paused = cfg_start_paused;
 
-    /* SIGUSR1 — пауза, SIGUSR2 — режим с перерывами. Через signalfd, чтобы
-     * сигнал нельзя было пропустить между проверкой и засыпанием. */
+    /* SIGUSR1 — пауза, SIGUSR2 — режим з перервами. Через signalfd, щоб
+     * сигнал не можна було пропустити між перевіркою й засинанням. */
     sigset_t usr;
     sigemptyset(&usr);
     sigaddset(&usr, SIGUSR1);
@@ -1897,10 +1897,10 @@ int main(int argc, char **argv)
                 XNextEvent(S.dpy, &e);
                 handle_event(&e);
             }
-            if (update_pause())             /* клавиша, сигнал или блокировка экрана */
+            if (update_pause())             /* клавіша, сигнал або блокування екрана */
                 XFlush(S.dpy);
-            /* На паузе кадров нет, поэтому изменения окон применяем сразу.
-             * Запросы к серверу могли принести новые события: проверяем ещё раз. */
+            /* На паузі кадрів немає, тому зміни вікон застосовуємо одразу.
+             * Запити до сервера могли принести нові події: перевіряємо ще раз. */
             if (S.paused && (S.layout_dirty || S.area_dirty)) {
                 apply_layout();
                 XFlush(S.dpy);
@@ -1908,7 +1908,7 @@ int main(int argc, char **argv)
             }
             break;
         }
-        /* Таймер кадров стоит, пока рисовать нечего; будим его, когда что-то случилось. */
+        /* Таймер кадрів стоїть, поки малювати нема чого; будимо його, коли щось сталося. */
         if (!S.paused && !S.timer_on &&
             (S.kick || S.layout_dirty || S.area_dirty || S.grab || S.need_full))
             set_timer(1);
@@ -1919,7 +1919,7 @@ int main(int argc, char **argv)
             break;
         }
         if (fds[0].revents & (POLLERR | POLLHUP))
-            break;                          /* X-сервер закрылся */
+            break;                          /* X-сервер закрився */
         if (fds[2].revents & POLLIN) {
             struct signalfd_siginfo si;
             while (read(sfd, &si, sizeof si) == (ssize_t)sizeof si) {
@@ -1936,12 +1936,12 @@ int main(int argc, char **argv)
             uint64_t ticks;
             if (read(S.tfd, &ticks, sizeof ticks) != (ssize_t)sizeof ticks)
                 continue;
-            /* Изменения окон копим и применяем раз в кадр, а не на каждое событие. */
+            /* Зміни вікон накопичуємо й застосовуємо раз на кадр, а не на кожну подію. */
             if (S.layout_dirty || S.area_dirty)
                 apply_layout();
             if (S.paused) { XFlush(S.dpy); continue; }
             if (S.need_full) { full_redraw(); S.need_full = 0; }
-            /* Пропущенные тики не догоняем: один шаг физики на кадр. */
+            /* Пропущені тіки не наздоганяємо: один крок фізики на кадр. */
             S.tick++;
             physics_step();
             balls_step();
@@ -1950,8 +1950,8 @@ int main(int argc, char **argv)
             render();
             XFlush(S.dpy);
 
-            /* Снегопад на перерыве и всё улеглось — останавливаем таймер кадров.
-             * Сугробы остаются на экране, процесс спит до следующего события. */
+            /* Снігопад на перерві й усе вляглося — зупиняємо таймер кадрів.
+             * Замети лишаються на екрані, процес спить до наступної події. */
             int busy = S.snowing || S.airborne || nchunks || S.grab || S.layout_dirty;
             for (int i = 0; i < MAX_BALLS && !busy; i++)
                 busy = balls[i].state == B_FALL || balls[i].state == B_HELD;
