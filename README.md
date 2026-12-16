@@ -36,7 +36,8 @@ bash install.sh
 |---|---|---|
 | Пауза / продовжити (сніг зникає, процес спить) | `Ctrl+Alt+S` | `snowctl pause` |
 | Режим: постійно ↔ з перервами | `Ctrl+Alt+C` | `snowctl cycle` |
-| Запустити / зупинити / перезапустити | | `snowctl start`, `stop`, `restart` |
+| Перезапустити (замети й сніжки зникають, конфіг читається наново) | `Ctrl+Alt+R` | `snowctl restart` |
+| Запустити / зупинити | | `snowctl start`, `stop` |
 | Стан | | `snowctl status` |
 
 У режимі «з перервами» сніг іде 2 хвилини з кожних 10. У перерві замети
@@ -65,7 +66,7 @@ bash install.sh
 
 ## Налаштування
 
-Файл `~/.config/snow/snow.conf`, після редагування: `snowctl restart`.
+Файл `~/.config/snow/snow.conf`, після редагування: `Ctrl+Alt+R` або `snowctl restart`.
 
 | Ключ | За замовчуванням | Що робить |
 |---|---|---|
@@ -78,6 +79,7 @@ bash install.sh
 | `start_paused` | off | Запускатися на паузі |
 | `pause_key` | Ctrl+Alt+s | Клавіша паузи, `none` — вимкнути |
 | `cycle_key` | Ctrl+Alt+c | Клавіша зміни режиму |
+| `restart_key` | Ctrl+Alt+r | Клавіша перезапуску |
 | `snowballs` | on | Сніжки й сніговики |
 | `snowball_key` | Control_R | Клавіша, яку тримають для сніжок |
 | `pause_when_maximized` | off | Пауза, поки є розгорнуте вікно |

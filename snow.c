@@ -14,6 +14,7 @@
  *   -a N      швидкість накопичення (1..20)
  *   -k клав   пауза/продовження (Ctrl+Alt+s)  -K клав  режим «з перервами» (Ctrl+Alt+c)
  *   -b клав   сніжки, тримати (Control_R)     "none" вимикає клавішу
+ *   -R клав   перезапуск: усе з чистого аркуша, конфіг перечитується (Ctrl+Alt+r)
  *   -C        почати в режимі «з перервами»   -M     автопауза при розгорнутому вікні
  *   -w        сніг одразу по всьому екрану    -d     налагоджувальний вивід
  * Сигнали:   SIGUSR1 — пауза/продовження, SIGUSR2 — режим «з перервами».
@@ -159,7 +160,8 @@ static struct {
     int      auto_pause;          /* -M: пауза при розгорнутих вікнах */
     int      user_paused;         /* пауза за клавішею або сигналом */
     int      paused;
-    Hot      pause_hot, cycle_hot;
+    Hot      pause_hot, cycle_hot, restart_hot;
+    int      restart;             /* перезапуск за клавішею */
     int      timer_on, idle;      /* таймер кадрів іде; скільки кадрів поспіль нема чого малювати */
     int      snowing;             /* нові сніжинки з'являються */
     int      airborne;            /* сніжинок у повітрі */
@@ -1600,6 +1602,8 @@ static void handle_event(XEvent *e)
             S.user_paused = !S.user_paused;
         } else if (hot_match(&e->xkey, &S.cycle_hot)) {
             set_cycle(!S.cycle);
+        } else if (hot_match(&e->xkey, &S.restart_hot)) {
+            S.restart = 1;
         }
         break;
     case Expose:
@@ -1671,6 +1675,7 @@ static void handle_event(XEvent *e)
 
 static char cfg_pause_key[64] = "Ctrl+Alt+s";
 static char cfg_cycle_key[64] = "Ctrl+Alt+c";
+static char cfg_restart_key[64] = "Ctrl+Alt+r";
 static char cfg_ball_key[64]  = "Control_R";
 static int  cfg_start_paused, cfg_snowballs = 1;
 
@@ -1706,6 +1711,7 @@ static void load_config(const char *path)
         else if (!strcmp(k, "accumulation")) S.accum = atoi(v);
         else if (!strcmp(k, "pause_key"))    snprintf(cfg_pause_key, sizeof cfg_pause_key, "%s", v);
         else if (!strcmp(k, "cycle_key"))    snprintf(cfg_cycle_key, sizeof cfg_cycle_key, "%s", v);
+        else if (!strcmp(k, "restart_key"))  snprintf(cfg_restart_key, sizeof cfg_restart_key, "%s", v);
         else if (!strcmp(k, "snowball_key")) snprintf(cfg_ball_key, sizeof cfg_ball_key, "%s", v);
         else if (!strcmp(k, "snowballs"))    cfg_snowballs = cfg_bool(v);
         else if (!strcmp(k, "mode"))         S.cycle = !strcasecmp(v, "cycle");
@@ -1723,6 +1729,7 @@ static void usage(const char *argv0)
     fprintf(stderr,
         "використання: %s [-c конфіг] [-n сніжинок] [-f fps] [-a накопичення]\n"
         "       [-k клавіша_паузи] [-K клавіша_режиму] [-b клавіша_сніжок] [-C] [-M] [-w] [-d]\n"
+        "       [-R клавіша_перезапуску]\n"
         "налаштування за замовчуванням: ~/.config/snow/snow.conf\n", argv0);
 }
 
@@ -1745,7 +1752,7 @@ int main(int argc, char **argv)
     load_config(cfg_path);
 
     int opt, warm = 0;
-    while ((opt = getopt(argc, argv, "c:n:f:a:k:K:b:CMwdh")) != -1) {
+    while ((opt = getopt(argc, argv, "c:n:f:a:k:K:R:b:CMwdh")) != -1) {
         switch (opt) {
         case 'c': break;
         case 'n': S.nflakes = atoi(optarg); break;
@@ -1753,6 +1760,7 @@ int main(int argc, char **argv)
         case 'a': S.accum = atoi(optarg); break;
         case 'k': snprintf(cfg_pause_key, sizeof cfg_pause_key, "%s", optarg); break;
         case 'K': snprintf(cfg_cycle_key, sizeof cfg_cycle_key, "%s", optarg); break;
+        case 'R': snprintf(cfg_restart_key, sizeof cfg_restart_key, "%s", optarg); break;
         case 'b': snprintf(cfg_ball_key, sizeof cfg_ball_key, "%s", optarg); break;
         case 'C': S.cycle = 1; break;
         case 'M': S.auto_pause = 1; break;
@@ -1833,6 +1841,7 @@ int main(int argc, char **argv)
 
     setup_hotkey(cfg_pause_key, &S.pause_hot, "пауза й продовження");
     setup_hotkey(cfg_cycle_key, &S.cycle_hot, "режим з перервами");
+    setup_hotkey(cfg_restart_key, &S.restart_hot, "перезапуск");
 
     if (strcmp(cfg_ball_key, "none") != 0) {
         KeySym ks = XStringToKeysym(cfg_ball_key);
@@ -1908,6 +1917,7 @@ int main(int argc, char **argv)
             }
             break;
         }
+        if (S.restart) break;
         /* Таймер кадрів стоїть, поки малювати нема чого; будимо його, коли щось сталося. */
         if (!S.paused && !S.timer_on &&
             (S.kick || S.layout_dirty || S.area_dirty || S.grab || S.need_full))
@@ -1962,5 +1972,14 @@ int main(int argc, char **argv)
 
     XDestroyWindow(S.dpy, S.win);
     XCloseDisplay(S.dpy);
+
+    if (S.restart) {
+        /* Перезапуск за клавішею: той самий виконуваний файл із тими самими ключами.
+     * Замети й сніжки зникають, конфіг читається наново. */
+        if (strchr(argv[0], '/')) execv(argv[0], argv);
+        execv("/proc/self/exe", argv);
+        perror("snow: не вдалося перезапуститися");
+        return 1;
+    }
     return 0;
 }
