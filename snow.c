@@ -195,7 +195,6 @@ static float        sin_tab[SIN_N];
 static Chunk        chunks[MAX_CHUNKS];
 static int          nchunks;
 static XRectangle   erase_rects[MAX_FLAKES * 2 + MAX_CHUNKS];
-static XRectangle   repair_rects[(MAX_FLAKES * 2 + MAX_CHUNKS) * 2 * MAX_EDGES];
 static XRectangle   chunk_rects[MAX_CHUNKS];
 static Ball         balls[MAX_BALLS];
 static XRectangle   ball_body[MAX_BALLS * BALL_SPANS], ball_shade[MAX_BALLS * BALL_SPANS];
@@ -204,8 +203,9 @@ static XRenderColor ball_color, shade_color, dark_color, orange_color, red_color
 static XRenderColor plow_body, plow_dark, plow_glass, plow_steel, plow_beacon;
 static XRectangle   plow_rects[5][8];
 static XRectangle   draw_rects[CLS_COUNT][MAX_FLAKES * 2];
-static XRectangle   fill_buf[RECT_BUF], clear_buf[RECT_BUF];
-static int          nfill, nclear;
+static XRectangle   fill_buf[RECT_BUF], clear_buf[RECT_BUF], frac_buf[3][RECT_BUF];
+static int          nfill, nclear, nfrac[3];
+static XRenderColor frac_color[3];
 static XRenderColor cls_color[CLS_COUNT], drift_color;
 static const XRenderColor transparent = {0, 0, 0, 0};
 
@@ -1148,6 +1148,15 @@ static void flush_fill(void)
     nfill = 0;
 }
 
+static void flush_frac(void)
+{
+    for (int i = 0; i < 3; i++) {
+        if (nfrac[i])
+            XRenderFillRectangles(S.dpy, PictOpSrc, S.pic, &frac_color[i], frac_buf[i], nfrac[i]);
+        nfrac[i] = 0;
+    }
+}
+
 static inline void push_rect(XRectangle *buf, int *n, void (*flush)(void), int x, int y, int w, int h)
 {
     if (w <= 0 || h <= 0) return;
@@ -1155,31 +1164,62 @@ static inline void push_rect(XRectangle *buf, int *n, void (*flush)(void), int x
     buf[(*n)++] = (XRectangle){(short)x, (short)y, (unsigned short)w, (unsigned short)h};
 }
 
-/* Привести намальоване до карти висот у діапазоні колонок [lo, hi].
- * Сусідні колонки з однаковою зміною зливаються в один прямокутник. */
+/* Висота, якою колонка малюється, у чвертях пікселя: середнє по сусідніх
+ * колонках із трикутними вагами. Сама карта висот зубчаста (сніг лягає
+ * випадково), а на екрані виходить плавний схил. */
+#define SM_R 4
+static inline int disp_h(const Win *w, int c)
+{
+    if (!w->vis[c]) return 0;
+    const int n = w->ncols, walls = (w->flags & F_WALLS) != 0;
+    int sum = 0;
+    for (int k = -SM_R; k <= SM_R; k++) {
+        int i = c + k;
+        if (i < 0 || i >= n) {
+            if (!walls) continue;           /* за краєм вікна снігу немає: краї замету заокруглюються */
+            i = i < 0 ? 0 : n - 1;
+        }
+        sum += (SM_R + 1 - (k < 0 ? -k : k)) * w->hgt[i];
+    }
+    return sum * 4 / ((SM_R + 1) * (SM_R + 1));
+}
+
+/* Привести намальоване до згладженої карти висот у діапазоні колонок [lo, hi].
+ * Ціла частина висоти малюється суцільною, верхній рядок — напівпрозорим за
+ * дробовою частиною (згладжування краю). Сусідні колонки з однаковою зміною
+ * зливаються в один прямокутник. */
 static void sync_win(Win *w, int lo, int hi)
 {
+    lo -= SM_R; hi += SM_R;                 /* зміна колонки змінює згладжену висоту сусідів */
     if (lo < 0) lo = 0;
     if (hi >= w->ncols) hi = w->ncols - 1;
     for (int c = lo; c <= hi; ) {
-        int t = w->vis[c] ? w->hgt[c] : 0, d = w->drawn[c];
+        const int t = disp_h(w, c), d = w->drawn[c];
         if (t == d) { c++; continue; }
         int e = c + 1;
-        while (e <= hi && (w->vis[e] ? w->hgt[e] : 0) == t && w->drawn[e] == d) e++;
+        while (e <= hi && w->drawn[e] == d && disp_h(w, e) == t) e++;
         int px = w->x + c * COLW, pw = (e - c) * COLW;
         if (px + pw > w->x + w->w) pw = w->x + w->w - px;
-        if (t > d) push_rect(fill_buf, &nfill, flush_fill, px, w->y - t, pw, t - d);
-        else       push_rect(clear_buf, &nclear, flush_clear, px, w->y - d, pw, d - t);
+        const int nf = t >> 2, nr = t & 3, of = d >> 2;
+        const int nt = nf + (nr != 0), ot = of + ((d & 3) != 0);
+        if (nf > of) push_rect(fill_buf, &nfill, flush_fill, px, w->y - nf, pw, nf - of);
+        if (ot > nt) push_rect(clear_buf, &nclear, flush_clear, px, w->y - ot, pw, ot - nt);
+        if (nr) {
+            if (nfrac[nr - 1] >= RECT_BUF) flush_frac();
+            if (pw > 0)
+                frac_buf[nr - 1][nfrac[nr - 1]++] =
+                    (XRectangle){(short)px, (short)(w->y - nf - 1), (unsigned short)pw, 1};
+        }
         memset(w->drawn + c, t, (size_t)(e - c));
         c = e;
     }
     w->d_lo = w->ncols; w->d_hi = -1;
 }
 
-/* Стираючи сніжинку, можна зачепити замет: повертаємо його пікселі на місце. */
-static inline int repair(XRectangle *out, const XRectangle *r)
+/* Стираючи сніжинку, можна зачепити замет: такі колонки позначаємо, і sync_win
+ * намалює їх наново. */
+static inline void repair(const XRectangle *r)
 {
-    int n = 0;
     const int y0 = r->y, y1 = r->y + r->height;
     const int xs[2] = { r->x, r->x + r->width - 1 };
     for (int s = 0; s < 2; s++) {
@@ -1193,14 +1233,13 @@ static inline int repair(XRectangle *out, const XRectangle *r)
             int lx = x - w->x;
             if (lx < 0) continue;
             int lc = lx / COLW;
-            if (lc >= w->ncols || !w->vis[lc]) continue;
-            int top = e[k].y - w->hgt[lc];
-            int a = y0 > top ? y0 : top, b = y1 < e[k].y ? y1 : e[k].y;
-            if (b > a)
-                out[n++] = (XRectangle){(short)(w->x + lc * COLW), (short)a, COLW, (unsigned short)(b - a)};
+            if (lc >= w->ncols || !w->drawn[lc]) continue;
+            if (y1 > e[k].y - ((w->drawn[lc] + 3) >> 2) && y0 < e[k].y) {
+                w->drawn[lc] = 0;
+                mark_col(w, lc);
+            }
         }
     }
-    return n;
 }
 
 static void full_redraw(void)
@@ -1536,13 +1575,13 @@ static void set_input(int on)
  * малюємо сніжинки. Пікселі через наш процес не проходять. */
 static void render(void)
 {
-    int ne = 0, nr = 0, nk = 0, nd[CLS_COUNT] = {0};
+    int ne = 0, nk = 0, nd[CLS_COUNT] = {0};
 
     for (int i = 0; i < nchunks; ) {
         Chunk *k = &chunks[i];
         if (k->drawn) {
             erase_rects[ne] = (XRectangle){k->px, k->py, COLW, k->mass};
-            nr += repair(&repair_rects[nr], &erase_rects[ne]);
+            repair(&erase_rects[ne]);
             ne++;
             k->drawn = 0;
         }
@@ -1563,7 +1602,7 @@ static void render(void)
         if (f->drawn) {
             int k = flake_rects(&erase_rects[ne], f->dcls, f->px, f->py);
             for (int j = 0; j < k; j++)
-                nr += repair(&repair_rects[nr], &erase_rects[ne + j]);
+                repair(&erase_rects[ne + j]);
             ne += k;
             f->drawn = 0;
         }
@@ -1586,9 +1625,8 @@ static void render(void)
     }
     flush_clear();
     flush_fill();
+    flush_frac();
 
-    if (nr)
-        XRenderFillRectangles(S.dpy, PictOpSrc, S.pic, &drift_color, repair_rects, nr);
 
     /* Сніжки малюємо кожен кадр поверх заметів: їх мало, а стирання сніжинок
      * інакше лишало б у них дірки. */
@@ -1944,6 +1982,8 @@ int main(int argc, char **argv)
     cls_color[CLS_MID]  = premul(0.93f, 0.95f, 0.98f, 0.78f);
     cls_color[CLS_NEAR] = premul(1.00f, 1.00f, 1.00f, 0.92f);
     drift_color         = premul(0.95f, 0.97f, 1.00f, 0.96f);
+    for (int i = 0; i < 3; i++)
+        frac_color[i]   = premul(0.95f, 0.97f, 1.00f, 0.96f * (float)(i + 1) / 4.0f);
     ball_color          = premul(1.00f, 1.00f, 1.00f, 1.00f);
     shade_color         = premul(0.80f, 0.85f, 0.93f, 1.00f);
     dark_color          = premul(0.12f, 0.12f, 0.16f, 1.00f);
