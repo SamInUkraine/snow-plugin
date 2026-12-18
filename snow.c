@@ -391,8 +391,8 @@ static void shed(Win *w, int c0, int c1)
             k->x     = (float)(w->x + c * COLW);
             k->y     = (float)(w->y - h + yy);
             k->vx    = frand(-28, 28);
-            k->vy    = frand(0, 50);
-            k->delay = (uint8_t)(rnd() % 14);    /* осипається не разом, а протягом пів секунди */
+            k->vy    = frand(30, 170);            /* падає одразу; цівкою його розтягує різна початкова швидкість */
+            k->delay = (uint8_t)(rnd() % 2);
             k->drawn = 0; k->dead = 0;
         }
     }
@@ -974,32 +974,39 @@ static void ball_crumble(int i)
 static void ball_roll(void)
 {
     const int px = S.ptr_x, py = S.ptr_y;
-    if (px < 0 || px >= S.w) { S.roll = -1; return; }
-
     Win *w = NULL; int widx = 0, ey = 0, lc = 0;
-    const int sc = px / COLW;
-    for (int k = 0, n = nedges[sc]; k < n; k++) {
-        Win *c = &pool[edges[sc][k].win];
-        int lx = px - c->x;
-        if (lx < 0 || lx / COLW >= c->ncols || !c->vis[lx / COLW]) continue;
-        int e = edges[sc][k].y;
-        if (py >= e - c->hgt[lx / COLW] - 18 && py <= e + 8) {
-            w = c; widx = edges[sc][k].win; ey = e; lc = lx / COLW;
-            break;
-        }
-    }
-    if (!w) { S.roll = -1; return; }
-
     Ball *b = NULL;
+
+    /* Сніжку вже котимо: тримаємося за неї, поки затиснуто клавішу, хоч як швидко й
+     * куди б не пішла миша. Вона лишається на своєму краї та їде за мишею по
+     * горизонталі; нова сніжка поруч не починається. */
     if (S.roll >= 0) {
         Ball *r = &balls[S.roll];
-        /* продовжуємо котити ту саму сніжку, лише якщо миша поруч із нею */
-        if (r->state == B_REST && r->sup_ball < 0 && r->sup_win == widx && r->sy == ey &&
-            fabsf(r->x - (float)px) <= r->r + 48)
-            b = r;
+        Win *rw = &pool[r->sup_win];
+        if (r->state == B_REST && r->sup_ball < 0 && !ball_has_rider(S.roll) &&
+            rw->used && rw->id == r->sup_id && (rw->flags & F_SURFACE) && rw->y == r->sy) {
+            b = r; w = rw; widx = r->sup_win; ey = r->sy;
+        } else {
+            S.roll = -1;
+        }
     }
+
     if (!b) {
-        S.roll = -1;
+        /* Сніжки в роботі немає: шукаємо замет під мишею та сніжку поруч із нею. */
+        if (px < 0 || px >= S.w) return;
+        const int sc = px / COLW;
+        for (int k = 0, n = nedges[sc]; k < n; k++) {
+            Win *c = &pool[edges[sc][k].win];
+            int lx = px - c->x;
+            if (lx < 0 || lx / COLW >= c->ncols || !c->vis[lx / COLW]) continue;
+            int e = edges[sc][k].y;
+            if (py >= e - c->hgt[lx / COLW] - 18 && py <= e + 8) {
+                w = c; widx = edges[sc][k].win; ey = e; lc = lx / COLW;
+                break;
+            }
+        }
+        if (!w) return;
+
         for (int i = 0; i < MAX_BALLS; i++) {
             Ball *r = &balls[i];
             if (r->state != B_REST || r->sup_ball >= 0 || r->sup_win != widx || r->sy != ey) continue;
@@ -1028,6 +1035,9 @@ static void ball_roll(void)
     const float xmin = (float)(w->x + col_lo(w) * COLW + 1), xmax = (float)(w->x + (col_hi(w) + 1) * COLW - 2);
     if (nx < xmin) nx = xmin;
     if (nx > xmax) nx = xmax;
+    /* за різким ривком миші сніжка не стрибає, а швидко докочується */
+    if (nx > b->x + 130.0f) nx = b->x + 130.0f;
+    else if (nx < b->x - 130.0f) nx = b->x - 130.0f;
     if ((int)nx == (int)b->x) return;
 
     if (b->r < BALL_MAXR) {
