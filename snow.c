@@ -63,6 +63,7 @@
 #define MAX_BALLS   12
 #define BALL_MAXR   26.0f      /* межа радіуса сніжки, px */
 #define MAX_TRAPS   600
+#define WIPE_BAND   6          /* висота смуги, якими вітер зриває суцільний сніг */
 
 /* Три «шари» снігу: дальній, середній, ближній. */
 enum { CLS_FAR, CLS_MID, CLS_NEAR, CLS_COUNT };
@@ -91,6 +92,7 @@ typedef struct {
     uint8_t ghost;     /* сніговий пил з-під снігоприбирача: малюється як сніжинка й тане в повітрі */
     uint8_t cls, dcls; /* яким шаром сніжинок малюється / намальована */
     uint8_t life;      /* скільки кадрів їй лишилося */
+    uint8_t jit;       /* розкид швидкості падіння */
 } Chunk;
 
 /* Сніжка: тверде коло. Лежить на краю вікна, на панелі або на іншій сніжці. */
@@ -178,8 +180,11 @@ static struct {
     int      bliz;                /* заметіль триває */
     float    bliz_t;              /* скільки секунд вона триває */
     float    flood;               /* висота суцільного снігу над панеллю, px */
-    float    plow_flood;          /* вона ж на момент виїзду машини */
-    int      flood_clear;         /* до якого x машина вже прибрала суцільний сніг */
+    int      wipe;                /* порив вітру здуває сніг після заметілі */
+    float    wipe_x;              /* x його фронту біля самої панелі */
+    int      wipe_col;
+    float    gust;                /* швидкість цього вітру, px/с */
+    int      flood_clear;         /* до якого x вітер уже здув суцільний сніг (по верхньому краю) */
     float    speed, windk;        /* множники швидкості падіння й вітру */
     int      accum_k;
     int      has_full;            /* є повноекранне вікно (кіно, гра) */
@@ -189,7 +194,6 @@ static struct {
     int      inset;               /* скільки колонок біля країв вікна сніг не займає (заокруглені кути) */
     int      plow_on;             /* restart_plow */
     int      plow;                /* їде снігоприбиральна машина */
-    float    plow_scale;          /* у скільки разів машина більша за звичайну */
     float    plow_x;              /* x її заднього краю */
     int      plow_col;            /* до якої колонки панель уже розчищено */
     int      restart;             /* перезапуск за клавішею */
@@ -221,7 +225,6 @@ static float        sin_tab[SIN_N];
 static Chunk        chunks[MAX_CHUNKS];
 static int          nchunks;
 static XRectangle   erase_rects[MAX_FLAKES * 2 + MAX_CHUNKS * 2];
-static XRectangle   chunk_rects[MAX_CHUNKS];
 static Ball         balls[MAX_BALLS];
 static XTrapezoid   traps[MAX_TRAPS];
 static int          ntraps;
@@ -292,6 +295,17 @@ static int get_prop32(Window w, Atom prop, Atom type, long *out, int max)
     memcpy(out, data, n * sizeof(long));
     XFree(data);
     return (int)n;
+}
+
+/* Нова грудка або порошинка. Комірку завжди обнуляємо: від попереднього власника в ній
+ * могли лишитися чужі ознаки (грудка з вікна вважалася пилом і одразу зникала). */
+static Chunk *chunk_new(void)
+{
+    if (nchunks >= MAX_CHUNKS) return NULL;
+    Chunk *k = &chunks[nchunks++];
+    memset(k, 0, sizeof *k);
+    k->jit = (uint8_t)(rnd() & 63);
+    return k;
 }
 
 static void ensure_cols(Win *w, int ncols)
@@ -372,13 +386,13 @@ static void shed(Win *w, int c0, int c1)
         w->hgt[c] = 0;
         if (!emit || !w->vis[c]) continue;
         for (int yy = 0; yy < h && nchunks < MAX_CHUNKS; yy += CHUNK_H) {
-            Chunk *k = &chunks[nchunks++];
+            Chunk *k = chunk_new();
             k->mass  = (uint8_t)(h - yy < CHUNK_H ? h - yy : CHUNK_H);
             k->x     = (float)(w->x + c * COLW);
             k->y     = (float)(w->y - h + yy);
             k->vx    = frand(-28, 28);
             k->vy    = frand(0, 50);
-            k->delay = (uint8_t)(rnd() % 5);
+            k->delay = (uint8_t)(rnd() % 14);    /* осипається не разом, а протягом пів секунди */
             k->drawn = 0; k->dead = 0;
         }
     }
@@ -744,7 +758,7 @@ static void spawn_edge_chunks(Win *w, int dir, int count)
     const int ec = dir < 0 ? lo : hi;
     while (count > 0 && nchunks < MAX_CHUNKS) {
         int m = count < CHUNK_H ? count : CHUNK_H;
-        Chunk *k = &chunks[nchunks++];
+        Chunk *k = chunk_new();
         k->mass  = (uint8_t)m;
         k->x     = (float)(dir < 0 ? w->x + (lo - 1) * COLW : w->x + (hi + 1) * COLW);
         k->y     = (float)(w->y - w->hgt[ec] - m - 1);
@@ -823,7 +837,7 @@ static void physics_step(void)
         airborne++;
         const float prev_y = f->y;
         f->y  += f->vy * dt * S.speed;
-        f->x0 += wind * dt * (0.5f + 0.25f * (float)f->cls);
+        f->x0 += (wind + S.gust) * dt * (0.5f + 0.25f * (float)f->cls);
         if (f->x0 < 0) f->x0 += w; else if (f->x0 >= w) f->x0 -= w;
         f->phase += f->freq * dt;
         if (f->phase >= SIN_N) f->phase -= SIN_N;
@@ -839,7 +853,7 @@ static void physics_step(void)
         const int sc = x / COLW;
         const Edge *e = edges[sc];
         for (int k = 0, n = nedges[sc]; k < n; k++) {
-            if (S.plow && S.plow_flood > 0 && e[k].win == 0 && x < S.flood_clear) continue;       /* за відвалом піднятої «землі» вже немає */
+            if (S.wipe && e[k].win == 0 && x < S.flood_clear) continue;       /* за фронтом вітру піднятої «землі» вже немає */
             Win *sw = &pool[e[k].win];
             int lx = x - sw->x;
             if (lx < 0) continue;
@@ -868,7 +882,7 @@ static void chunks_step(void)
         if (k->dead) continue;
         if (k->ghost) {
             /* пил легкий: повітря його швидко гальмує, і він повільно осідає */
-            k->vx -= k->vx * 1.8f * dt;
+            k->vx += (S.gust - k->vx) * 1.8f * dt;
             k->vy += (140.0f - k->vy * 1.2f) * dt;
             k->x  += k->vx * dt;
             k->y  += k->vy * dt;
@@ -878,18 +892,24 @@ static void chunks_step(void)
         }
         if (k->delay) { k->delay--; continue; }
         const float prev_y = k->y;
-        k->vy += GRAVITY * dt;
+        /* Грудка снігу падає як пластівці: розганяється недовго, далі летить зі
+         * сталою швидкістю, тож видно, як вона долітає й лягає. */
+        k->vy += GRAVITY * 0.45f * dt;
+        const float vt = 190.0f + 28.0f * (float)k->mass + (float)k->jit;
+        if (k->vy > vt) k->vy = vt;
+        k->vx -= k->vx * 1.2f * dt;
         k->y  += k->vy * dt;
         k->x  += k->vx * dt;
         int x = (int)k->x;
         if (x < 0) x = 0; else if (x >= S.w) x = S.w - 1;
 
-        const int bottom = (int)k->y + k->mass, prevb = (int)prev_y + k->mass;
+        const int sz = k->mass >= 2 ? 2 : 1;
+        const int bottom = (int)k->y + sz, prevb = (int)prev_y + sz;
         const int sc = x / COLW;
         const Edge *e = edges[sc];
         for (int j = 0, n = nedges[sc]; j < n; j++) {
             if (S.plow && e[j].win != 0) continue;   /* під час прибирання сніг із вікон падає до самої панелі */
-            if (S.plow && S.plow_flood > 0 && e[j].win == 0 && x < S.flood_clear) continue;
+            if (S.wipe && e[j].win == 0 && x < S.flood_clear) continue;
             Win *sw = &pool[e[j].win];
             int lx = x - sw->x;
             if (lx < 0) continue;
@@ -934,7 +954,7 @@ static void ball_crumble(int i)
     while (mass > 0 && nchunks < MAX_CHUNKS) {
         int m = mass < CHUNK_H ? mass : CHUNK_H;
         float a = frand(0, SIN_N), d = frand(0, b->r);
-        Chunk *k = &chunks[nchunks++];
+        Chunk *k = chunk_new();
         k->mass  = (uint8_t)m;
         k->x     = b->x + d * sin_tab[(int)a & (SIN_N - 1)];
         k->y     = b->y + d * sin_tab[((int)a + SIN_N / 4) & (SIN_N - 1)];
@@ -1104,7 +1124,7 @@ static void balls_step(void)
         for (int k = 0, n = nedges[sc]; k < n; k++) {
             int ey = edges[sc][k].y;
             if (S.plow && edges[sc][k].win != 0) continue;
-            if (S.plow && S.plow_flood > 0 && edges[sc][k].win == 0 && x < S.flood_clear) continue;
+            if (S.wipe && edges[sc][k].win == 0 && x < S.flood_clear) continue;
             Win *w = &pool[edges[sc][k].win];
             int lx = x - w->x;
             if (lx < 0 || lx / COLW >= w->ncols || !w->vis[lx / COLW]) continue;
@@ -1410,14 +1430,27 @@ static inline void repair(const XRectangle *r)
     invalidate_rect(r->x, r->y, r->x + r->width, r->y + r->height);
 }
 
+static inline float wipe_front(int band, int nb);
+
 static void full_redraw(void)
 {
     XRenderFillRectangle(S.dpy, PictOpSrc, S.pic, &transparent, 0, 0, (unsigned)S.w, (unsigned)S.h);
-    {   /* суцільний сніг заметілі: від панелі до піднятої «землі» */
-        const int fh = (int)(S.plow ? S.plow_flood : S.flood), x0 = S.plow ? S.flood_clear : 0;
-        if (fh > 0 && x0 < S.w)
-            XRenderFillRectangle(S.dpy, PictOpSrc, S.pic, &flood_color, x0 < 0 ? 0 : x0, S.h - fh,
-                                 (unsigned)(S.w - (x0 < 0 ? 0 : x0)), (unsigned)fh);
+    if (S.flood >= 1.0f) {                  /* суцільний сніг заметілі: від панелі до піднятої «землі» */
+        const int fh = (int)S.flood;
+        if (!S.wipe) {
+            XRenderFillRectangle(S.dpy, PictOpSrc, S.pic, &flood_color, 0, S.h - fh, (unsigned)S.w, (unsigned)fh);
+        } else {                            /* порив вітру: у кожної смуги свій край */
+            static XRectangle bands[256];
+            int nb = fh / WIPE_BAND + 1, n = 0;
+            for (int i = 0; i < nb && n < 256; i++) {
+                int y1 = S.h - i * WIPE_BAND, y0 = y1 - WIPE_BAND, x0 = (int)wipe_front(i, nb);
+                if (y0 < S.h - fh) y0 = S.h - fh;
+                if (x0 < 0) x0 = 0;
+                if (y1 <= y0 || x0 >= S.w) continue;
+                bands[n++] = (XRectangle){(short)x0, (short)y0, (unsigned short)(S.w - x0), (unsigned short)(y1 - y0)};
+            }
+            if (n) XRenderFillRectangles(S.dpy, PictOpSrc, S.pic, &flood_color, bands, n);
+        }
     }
     for (int i = 0; i <= MAX_WINS; i++) {
         Win *w = &pool[i];
@@ -1589,16 +1622,9 @@ static void cycle_fire(void)
  * Коли вона зникає за правим краєм, програма перезапускається. */
 static void plow_start(void)
 {
-    /* Розмір машини пропорційний висоті замету: після заметілі вона має
-     * знести його цілком. */
-    const float k = S.flood > 2.0f ? fmaxf(1.0f, (S.flood + 34.0f) * 1.12f / 31.0f) : 1.0f;
     S.plow = 1;
-    S.bliz = 0;
-    S.plow_scale = k;
-    S.plow_flood = S.flood;
-    S.flood_clear = 0;
     /* машина стартує за лівим краєм: поки доїде, сніг із вікон встигне впасти */
-    S.plow_x = -(float)PLOW_LEN * k - PLOW_SPEED * (1.0f + 0.05f * (k - 1.0f)) * (k > 1.0f ? 0.5f : 1.6f);
+    S.plow_x = -(float)PLOW_LEN - PLOW_SPEED * 1.6f;
     S.plow_col = 0;
     S.snowing = 1;                          /* сніг під час прибирання йде далі */
     if (S.grab) { S.grab = 0; S.btn = 0; set_input(0); }
@@ -1617,54 +1643,38 @@ static void plow_start(void)
 }
 
 /* Машина зникла за правим краєм. Програма не перезапускається: сніг іде далі,
- * просто панель і вікна тепер чисті. Після заметілі все повертається до звичайного. */
+ * просто панель і вікна тепер чисті. */
 static void plow_finish(void)
 {
     S.plow = 0;
-    if (S.plow_flood > 0 || S.flood > 0) {
-        S.flood = S.plow_flood = 0;
-        pool[0].y = S.h;
-        S.layout_sig = 0; S.layout_dirty = 1;
-    }
-    if (S.accum_k != 1) {                   /* була заметіль: звичайний снігопад і попередній режим */
-        S.speed = S.windk = 1.0f;
-        S.accum_k = 1;
-        S.flake_target = S.base_flakes;
-        S.cycle = S.cycle_saved;
-    }
     set_cycle(S.cycle);
     S.need_full = 1;
 }
 
 static void plow_step(void)
 {
-    const float k = S.plow_scale, kk = sqrtf(k);
-    S.plow_x += PLOW_SPEED * (1.0f + 0.05f * (k - 1.0f)) * S.dt;
-    const int blade = (int)(S.plow_x + PLOW_LEN * k);
+    S.plow_x += PLOW_SPEED * S.dt;
+    const int blade = (int)S.plow_x + PLOW_LEN;
     Win *g = &pool[0];
 
     /* відвал згрібає замет із панелі; з-під нього летить сніговий пил */
-    S.flood_clear = blade;
-    int c1 = blade / COLW, mass = (int)(S.plow_flood / 2);
+    int c1 = blade / COLW, mass = 0;
     if (c1 >= g->ncols) c1 = g->ncols - 1;
     for (int c = S.plow_col; c <= c1; c++) {
         mass += g->hgt[c];
         g->hgt[c] = 0;
     }
     if (c1 >= S.plow_col) S.plow_col = c1 + 1;
-    const float top = S.plow_flood > 24.0f * k ? S.plow_flood + 12.0f : 24.0f * k;
-    int nmax = (int)(8 * (kk > 6 ? 6 : kk));
-    if (nmax > mass) nmax = mass;
-    for (int n = 0; n < nmax && nchunks < MAX_CHUNKS && blade < S.w + 40 && blade > 0; n++) {
-        Chunk *c = &chunks[nchunks++];
-        memset(c, 0, sizeof *c);
+    for (int n = 0; n < 8 && n < mass && blade < S.w + 40 && blade > 0; n++) {
+        Chunk *c = chunk_new();
+        if (!c) break;
         c->ghost = 1;
         c->cls  = (uint8_t)(rnd() % 3);
         c->life = (uint8_t)(18 + rnd() % 40);
         c->x  = (float)blade + frand(-2, 3);
-        c->y  = (float)S.h - frand(0.35f, 1.0f) * top;
-        c->vx = -frand(10, 150) * kk;
-        c->vy = -frand(40, 190) * kk;
+        c->y  = (float)S.h - frand(8, 24);
+        c->vx = -frand(10, 150);
+        c->vy = -frand(40, 190);
     }
 
     /* Сніжки відвал штовхає перед собою до краю екрана. Нижня куля виїжджає з-під
@@ -1674,14 +1684,13 @@ static void plow_step(void)
         if (b->state == B_FREE || (float)blade < b->x - b->r) continue;
         if (b->state == B_REST && b->sup_ball < 0) {
             /* удар по нижній кулі: верхні злітають уперед, що вище — то далі */
-            const float v = PLOW_SPEED * (1.0f + 0.05f * (k - 1.0f));
             for (int lvl = 1, below = i; lvl <= 3; lvl++) {
                 int next = -1;
                 for (int j = 0; j < MAX_BALLS; j++) {
                     Ball *r = &balls[j];
                     if (r->state != B_REST || r->sup_ball != below) continue;
                     r->state = B_FALL; r->sup_ball = -1; r->nostack = 1;
-                    r->vx = v * (1.05f + 0.30f * (float)lvl) + frand(0, 40);
+                    r->vx = PLOW_SPEED * (1.05f + 0.30f * (float)lvl) + frand(0, 40);
                     r->vy = -(110.0f + 70.0f * (float)lvl);
                     next = j;
                 }
@@ -1733,13 +1742,111 @@ static void blizzard_start(void)
     if (S.debug) fprintf(stderr, "=== заметіль почалася ===\n");
 }
 
-/* Людина повернулася: виїжджає машина за розміром замету й усе починається наново. */
+/* Людина повернулася після заметілі. Сніг здуває порив вітру: зліва направо
+ * екраном проходить косий нерівний фронт (верх замету зриває раніше за низ), за
+ * ним снігу немає, а із самого фронту летить сніговий пил. Суцільний сніг для
+ * цього малюється горизонтальними смугами, у кожної свій край. */
+static inline float wipe_front(int band, int nb)
+{
+    return S.wipe_x + 420.0f * (float)band / (float)(nb > 1 ? nb - 1 : 1)
+         + 24.0f * sin_tab[(band * 5 + (int)S.tick * 7) & (SIN_N - 1)]
+         + 9.0f * sin_tab[(band * 17 + (int)S.tick * 3) & (SIN_N - 1)];
+}
+
+static void wipe_finish(void)
+{
+    S.wipe = 0;
+    S.flood = 0;
+    pool[0].y = S.h;
+    S.layout_sig = 0; S.layout_dirty = 1;
+    S.speed = S.windk = 1.0f;
+    S.accum_k = 1;
+    S.flake_target = S.base_flakes;
+    S.cycle = S.cycle_saved;
+    set_cycle(S.cycle);
+    for (int i = 0; i < MAX_BALLS; i++) {   /* сніжки, що лежали на снігу, падають на панель */
+        Ball *b = &balls[i];
+        if (b->state == B_REST && b->sup_ball < 0 && b->sup_win == 0) { b->state = B_FALL; b->vy = 0; }
+    }
+    S.need_full = 1;
+}
+
+static void wipe_step(void)
+{
+    const int fh = (int)S.flood, nb = fh / WIPE_BAND + 1;
+    S.wipe_x += (float)(S.w + 960) / 1.9f * S.dt;
+    S.gust = 650.0f;
+
+    /* хвилястий верх замету зриває разом із верхньою смугою */
+    const int top = (int)wipe_front(nb - 1, nb);
+    S.flood_clear = top;
+    Win *g = &pool[0];
+    int c1 = top / COLW;
+    if (c1 >= g->ncols) c1 = g->ncols - 1;
+    for (int c = S.wipe_col; c <= c1; c++) g->hgt[c] = 0;
+    if (c1 >= S.wipe_col) S.wipe_col = c1 + 1;
+
+    /* пил зривається з фронту по всій його висоті й летить за вітром */
+    const int n = 12 + nb / 2 > 70 ? 70 : 12 + nb / 2;
+    for (int i = 0; i < n; i++) {
+        const int band = (int)(rnd() % (unsigned)nb);
+        const float fx = wipe_front(band, nb);
+        if (fx < -20 || fx > (float)S.w) continue;
+        Chunk *c = chunk_new();
+        if (!c) break;
+        c->ghost = 1;
+        c->cls  = (uint8_t)(rnd() % 3);
+        c->life = (uint8_t)(14 + rnd() % 34);
+        c->x  = fx + frand(0, 16);
+        c->y  = (float)S.h - ((float)band + frand(0, 1)) * WIPE_BAND;
+        c->vx = frand(250, 800);
+        c->vy = frand(-110, 30);
+    }
+
+    S.balls_moved = 1;                      /* фронт рухається: кадр малюємо цілком */
+    if (S.wipe_x > (float)S.w + 60) wipe_finish();
+}
+
+/* Початок пориву: сніг із вікон одразу зносить пилом. */
+static void wipe_start(void)
+{
+    S.bliz = 0;
+    S.wipe = 1;
+    S.wipe_x = -900.0f;
+    S.wipe_col = 0;
+    S.flood_clear = 0;
+    S.snowing = 1;
+    for (int i = 0; i < norder; i++) {      /* замети на вікнах */
+        Win *w = &pool[order[i]];
+        for (int c = 0; c < w->ncols; c++) {
+            const int h = w->hgt[c];
+            w->hgt[c] = 0;
+            if (!h || !w->vis[c] || !(w->flags & F_SURFACE)) continue;
+            for (int yy = 0; yy < h; yy += 7) {
+                Chunk *k = chunk_new();
+                if (!k) break;
+                k->ghost = 1;
+                k->cls  = (uint8_t)(rnd() % 3);
+                k->life = (uint8_t)(16 + rnd() % 36);
+                k->x  = (float)(w->x + c * COLW);
+                k->y  = (float)(w->y - yy - 1);
+                k->vx = frand(120, 620);
+                k->vy = frand(-90, 20);
+            }
+        }
+    }
+    S.layout_sig = 0; S.layout_dirty = 1;
+    S.kick = 1;
+}
+
+/* Людина повернулася: порив вітру здуває весь сніг, і снігопад повертається
+ * до звичайного. */
 static void blizzard_end(void)
 {
     if (!S.bliz) return;
     if (S.debug) fprintf(stderr, "=== людина повернулася ===\n");
     if (S.paused) { S.bliz = 0; S.restart = 1; return; }
-    plow_start();
+    wipe_start();
 }
 
 /* Один кадр заметілі. Снігопад плавно посилюється (близько 1000 сніжинок, із 40 %
@@ -1781,11 +1888,10 @@ static void blizzard_step(void)
     if (u >= 1) S.snowing = 0;              /* екран замело: далі малювати нема чого, процес засинає */
 }
 
-/* Машина зі згладжених фігур, у масштабі plow_scale: кузов, кабіна зі склом,
- * колеса, відвал, маячок. */
+/* Машина зі згладжених фігур: кузов, кабіна зі склом, колеса, відвал, маячок. */
 static void plow_draw(void)
 {
-    const double k = S.plow_scale, x = S.plow_x, g = S.h;
+    const double k = 1.0, x = S.plow_x, g = S.h;
     if (x + PLOW_LEN * k < 0 || x > S.w) return;
 #define PX(u) (x + (u) * k)
 #define PY(u) (g - (u) * k)
@@ -1884,14 +1990,13 @@ static void set_input(int on)
  * малюємо сніжинки. Пікселі через наш процес не проходять. */
 static void render(void)
 {
-    int ne = 0, nk = 0, nd[CLS_COUNT] = {0};
+    int ne = 0, nd[CLS_COUNT] = {0};
 
+    /* Грудки й пил малюються тими самими формами й кольорами, що сніжинки. */
     for (int i = 0; i < nchunks; ) {
         Chunk *k = &chunks[i];
         if (k->drawn) {
-            int n = 1;
-            if (k->ghost) n = flake_rects(&erase_rects[ne], k->dcls, k->px, k->py);
-            else erase_rects[ne] = (XRectangle){k->px, k->py, COLW, k->mass};
+            int n = flake_rects(&erase_rects[ne], k->dcls, k->px, k->py);
             for (int j = 0; j < n; j++) repair(&erase_rects[ne + j]);
             ne += n;
             k->drawn = 0;
@@ -1900,21 +2005,14 @@ static void render(void)
             *k = chunks[--nchunks];
             continue;
         }
-        int x = (int)k->x, y = (int)k->y;
-        if (k->ghost) {                         /* малюється як сніжинка; під кінець дрібнішає й блідне */
-            int c = k->cls;
-            if (k->life < 10 && c > 0) c--;
-            if (k->life < 5) c = 0;
-            if (x >= 1 && x < S.w - 2 && y >= 1 && nd[c] < MAX_FLAKES * 2 + MAX_CHUNKS * 2 - 2 - S.nflakes * 2) {
-                nd[c] += flake_rects(&draw_rects[c][nd[c]], c, x, y);
-                k->px = (int16_t)x; k->py = (int16_t)y; k->dcls = (uint8_t)c; k->drawn = 1;
-            }
-            i++;
-            continue;
+        const int x = (int)k->x, y = (int)k->y;
+        int c = k->ghost ? k->cls : (k->mass >= 4 ? CLS_NEAR : k->mass >= 2 ? CLS_MID : CLS_FAR);
+        if (k->ghost && k->life < 10 && c > 0) c--;     /* пил під кінець дрібнішає й блідне */
+        if (k->ghost && k->life < 5) c = 0;
+        if (x >= 1 && x < S.w - 2 && y >= 1 && nd[c] < MAX_FLAKES * 2 + MAX_CHUNKS * 2 - 2 - S.nflakes * 2) {
+            nd[c] += flake_rects(&draw_rects[c][nd[c]], c, x, y);
+            k->px = (int16_t)x; k->py = (int16_t)y; k->dcls = (uint8_t)c; k->drawn = 1;
         }
-        if (x < 0) x = 0; else if (x > S.w - COLW) x = S.w - COLW;
-        chunk_rects[nk++] = (XRectangle){(short)x, (short)y, COLW, k->mass};
-        k->px = (int16_t)x; k->py = (int16_t)y; k->drawn = 1;
         i++;
     }
 
@@ -1961,8 +2059,6 @@ static void render(void)
     for (int c = 0; c < CLS_COUNT; c++)
         if (nd[c])
             XRenderFillRectangles(S.dpy, PictOpSrc, S.pic, &cls_color[c], draw_rects[c], nd[c]);
-    if (nk)
-        XRenderFillRectangles(S.dpy, PictOpSrc, S.pic, &drift_color, chunk_rects, nk);
 }
 
 /* ---------- X11 ---------- */
@@ -2091,7 +2187,7 @@ static void handle_event(XEvent *e)
         } else if (hot_match(&e->xkey, &S.restart_hot)) {
             /* Машина змітає сніг, і все накопичується наново. На паузі або з вимкненою
              * машиною — миттєвий перезапуск програми. */
-            if (S.plow) { /* уже їде */ }
+            if (S.plow || S.wipe || S.bliz) { /* машина вже їде або триває заметіль */ }
             else if (S.plow_on && !S.paused) plow_start();
             else S.restart = 1;
         }
@@ -2493,6 +2589,8 @@ int main(int argc, char **argv)
             physics_step();
             balls_step();
             if (S.plow) plow_step();
+            if (S.wipe) wipe_step();
+            else if (S.gust > 0) { S.gust *= 0.93f; if (S.gust < 4) S.gust = 0; }   /* вітер стихає */
             if (nchunks) chunks_step();
             if (S.balls_moved) { full_redraw(); S.balls_moved = 0; }
             render();
@@ -2500,7 +2598,7 @@ int main(int argc, char **argv)
 
             /* Снігопад на перерві й усе вляглося — зупиняємо таймер кадрів.
              * Замети лишаються на екрані, процес спить до наступної події. */
-            int busy = S.snowing || S.airborne || nchunks || S.grab || S.layout_dirty || S.plow || (S.bliz && S.snowing);
+            int busy = S.snowing || S.airborne || nchunks || S.grab || S.layout_dirty || S.plow || S.wipe || S.gust > 0 || (S.bliz && S.snowing);
             for (int i = 0; i < MAX_BALLS && !busy; i++)
                 busy = balls[i].state == B_FALL || balls[i].state == B_HELD;
             if (busy) S.idle = 0;
